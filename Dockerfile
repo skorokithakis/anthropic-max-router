@@ -21,6 +21,11 @@ COPY --from=builder /app/package.json ./package.json
 # relative to the working directory, so keep it on the persistent volume.
 WORKDIR /data
 
+# Re-runs the OAuth flow in place, overwriting /data/.oauth-tokens.json without
+# a restart: docker compose exec -it main reauth
+RUN printf '#!/bin/sh\nexec node /app/dist/reauth.js\n' > /usr/local/bin/reauth \
+    && chmod +x /usr/local/bin/reauth
+
 EXPOSE 3000
 
 CMD ["node", "/app/dist/router/server.js", "--disable-bearer-passthrough"]

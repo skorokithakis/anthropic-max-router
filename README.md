@@ -283,6 +283,12 @@ docker compose run --rm -it main
 docker compose up -d
 ```
 
+To redo the OAuth flow later, without restarting the running service:
+
+```bash
+docker compose exec -it main reauth
+```
+
 Set `ROUTER_HOST_PORT` to change the published port:
 
 ```bash

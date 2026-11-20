@@ -23,7 +23,12 @@ const TOKEN_FILE = '.oauth-tokens.json';
  * Save tokens to file
  */
 export async function saveTokens(tokens: OAuthTokens): Promise<void> {
-  await fs.writeFile(TOKEN_FILE, JSON.stringify(tokens, null, 2), 'utf-8');
+  // Write then rename so a concurrent reader (the router, while `reauth` runs in
+  // another process) never sees a truncated file. The PID keeps the temporary
+  // name unique per process.
+  const temporaryFile = `${TOKEN_FILE}.${process.pid}.tmp`;
+  await fs.writeFile(temporaryFile, JSON.stringify(tokens, null, 2), 'utf-8');
+  await fs.rename(temporaryFile, TOKEN_FILE);
   console.log(`✅ Tokens saved to ${TOKEN_FILE}`);
 }
 

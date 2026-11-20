@@ -5,6 +5,9 @@
 # OAuth flow with a TTY attached:
 #   docker compose run --rm -it main
 # The token is written to /data/.oauth-tokens.json and persists across restarts.
+#
+# To redo the OAuth flow later, without restarting the service:
+#   docker compose exec -it main reauth
 
 services:
   main:
