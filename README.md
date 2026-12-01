@@ -369,20 +369,20 @@ When `ROUTER_API_KEY` is unset, behavior is unchanged from the default.
 **Environment variables:**
 - `ROUTER_PORT=8080` - Set port
 - `ROUTER_API_KEY=<key>` - Enable authenticated proxy mode (see above)
-- `ANTHROPIC_DEFAULT_MODEL=claude-haiku-4-5` - Override model mapping for OpenAI requests
+- `ANTHROPIC_DEFAULT_MODEL=claude-haiku-5-5` - Override model mapping for OpenAI requests
 
 ### Verbosity Examples
 
 **Minimal** (`-m`) - One line per request:
 ```
-[10:30:45] ✓ 200 claude-sonnet-4-5 (in:28 out:19)
-[10:31:12] ✓ 200 claude-sonnet-4-5 (in:300 out:500)
+[10:30:45] ✓ 200 claude-sonnet-5-5 (in:28 out:19)
+[10:31:12] ✓ 200 claude-sonnet-5-5 (in:300 out:500)
 ```
 
 **Medium** (default) - Request summary:
 ```
 [2025-11-02T10:30:45.123Z] [abc123] Incoming request
-  Model: claude-sonnet-4-5
+  Model: claude-sonnet-5-5
   Max tokens: 1000
   ✓ Injected required system prompt
   ✓ OAuth token validated
@@ -405,7 +405,7 @@ Native Anthropic format. Use with Anthropic SDK or any Anthropic-compatible tool
 ```bash
 curl -X POST http://localhost:3000/v1/messages \
   -H "Content-Type: application/json" \
-  -d '{"model":"claude-sonnet-4-5","max_tokens":100,"messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"claude-sonnet-5-5","max_tokens":100,"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 #### **`POST /v1/chat/completions`** - OpenAI Chat Completions API
@@ -483,8 +483,8 @@ npm run router -- --disable-anthropic
 
 When enabled, the router logs which endpoint each request uses:
 ```
-[10:30:45] [OpenAI] ✓ 200 claude-sonnet-4-5 (in:28 out:19)
-[10:31:12] [Anthropic] ✓ 200 claude-sonnet-4-5 (in:300 out:500)
+[10:30:45] [OpenAI] ✓ 200 claude-sonnet-5-5 (in:28 out:19)
+[10:31:12] [Anthropic] ✓ 200 claude-sonnet-5-5 (in:300 out:500)
 ```
 
 #### How It Works
@@ -520,18 +520,24 @@ The router automatically maps OpenAI model names to Claude models using pattern-
 
 | OpenAI Model Pattern | Maps To | Reason |
 |---------------------|---------|--------|
-| `gpt-3.5-*`, `gpt-3-*`, `*-nano` | `claude-haiku-4-5` | Low-tier/fast models |
-| `gpt-4`, `gpt-5`, `gpt-6`, `o1`, `o3`, `o4`, etc. | `claude-sonnet-4-5` | All other models (best for MAX Plan) |
+| `claude-*` | Unchanged | Already a Claude model. Custom mappings and `ANTHROPIC_DEFAULT_MODEL` do not apply. |
+| `*-pro`, `*-max`, `*-ultra`, `o1`, `o3`, `o4`, etc. (not `-mini`) | `claude-opus-5-5` | High-tier/reasoning models |
+| `gpt-3.5-*`, `gpt-3-*`, `*-nano` | `claude-haiku-5-5` | Low-tier/fast models |
+| Everything else (`gpt-4`, `gpt-5`, `o3-mini`, etc.) | `claude-sonnet-5-5` | Default (best for MAX Plan) |
+
+Rules are checked top to bottom. The first match wins.
 
 **Examples:**
 ```
-gpt-4                → claude-sonnet-4-5
-gpt-4o               → claude-sonnet-4-5
-gpt-5.1              → claude-sonnet-4-5
-o1-mini              → claude-sonnet-4-5
-o3-pro               → claude-sonnet-4-5
-gpt-3.5-turbo        → claude-haiku-4-5
-gpt-5-nano           → claude-haiku-4-5
+claude-haiku-5-5     → claude-haiku-5-5
+gpt-4                → claude-sonnet-5-5
+gpt-4o               → claude-sonnet-5-5
+gpt-5.1              → claude-sonnet-5-5
+o1-mini              → claude-sonnet-5-5
+o3                   → claude-opus-5-5
+o3-pro               → claude-opus-5-5
+gpt-3.5-turbo        → claude-haiku-5-5
+gpt-5-nano           → claude-haiku-5-5
 ```
 
 **Custom Mappings:**
@@ -539,14 +545,14 @@ gpt-5-nano           → claude-haiku-4-5
 Override specific models using `.router-mappings.json`:
 ```json
 {
-  "gpt-5-experimental": "claude-sonnet-4",
-  "my-custom-model": "claude-haiku-4-5"
+  "gpt-5-experimental": "claude-opus-5-5",
+  "my-custom-model": "claude-haiku-5-5"
 }
 ```
 
-Or override all mappings with an environment variable:
+Or override all non-`claude-*` mappings with an environment variable:
 ```bash
-ANTHROPIC_DEFAULT_MODEL=claude-haiku-4-5 npm run router -- --enable-openai
+ANTHROPIC_DEFAULT_MODEL=claude-haiku-5-5 npm run router -- --enable-openai
 ```
 
 #### OpenAI Usage Examples
@@ -561,7 +567,7 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-    model="gpt-4",  # Automatically mapped to claude-sonnet-4-5
+    model="gpt-4",  # Automatically mapped to claude-sonnet-5-5
     messages=[
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "Hello!"}
@@ -581,7 +587,7 @@ const client = new OpenAI({
 });
 
 const response = await client.chat.completions.create({
-  model: 'gpt-4',  // Automatically mapped to claude-sonnet-4-5
+  model: 'gpt-4',  // Automatically mapped to claude-sonnet-5-5
   messages: [
     { role: 'system', content: 'You are a helpful assistant.' },
     { role: 'user', content: 'Hello!' }
@@ -633,7 +639,7 @@ The router translates Anthropic's Server-Sent Events to OpenAI's streaming forma
 
 **Supported:**
 - ✅ Message format translation (system/user/assistant roles)
-- ✅ Model name mapping (gpt-4 → claude-sonnet-4-5)
+- ✅ Model name mapping (gpt-4 → claude-sonnet-5-5)
 - ✅ Streaming responses (SSE format translation)
 - ✅ Tool/function calling (format translation)
 - ✅ Token usage reporting (input_tokens → prompt_tokens)
@@ -649,7 +655,7 @@ The router translates Anthropic's Server-Sent Events to OpenAI's streaming forma
 **"Error: Multiple completions (n > 1) are not supported"**
 → Anthropic only returns one completion. Set `n=1` or omit the parameter.
 
-**"Model 'gpt-xyz' mapped to 'claude-sonnet-4-5'"**
+**"Model 'gpt-xyz' mapped to 'claude-sonnet-5-5'"**
 → This is expected. Check medium/verbose logs to see the model mapping.
 
 **Tool calling behaves differently**
@@ -666,7 +672,7 @@ Send a test request:
 ```powershell
 curl -X POST http://localhost:3000/v1/messages `
   -H "Content-Type: application/json" `
-  -d '{"model":"claude-sonnet-4-5","max_tokens":50,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
+  -d '{"model":"claude-sonnet-5-5","max_tokens":50,"messages":[{"role":"user","content":"Say hello in one short sentence."}]}'
 ```
 
 **Bash/Linux/Mac:**
@@ -674,7 +680,7 @@ curl -X POST http://localhost:3000/v1/messages `
 curl -X POST http://localhost:3000/v1/messages \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "claude-sonnet-4-5",
+    "model": "claude-sonnet-5-5",
     "max_tokens": 50,
     "messages": [
       {"role": "user", "content": "Say hello in one short sentence."}
@@ -715,7 +721,7 @@ client = anthropic.Anthropic(
 )
 
 response = client.messages.create(
-    model="claude-sonnet-4-5",
+    model="claude-sonnet-5-5",
     max_tokens=1000,
     messages=[{"role": "user", "content": "Hello!"}]
 )
@@ -739,7 +745,7 @@ src/router/
 ├── server.ts        # Express server with CLI argument parsing and endpoints
 ├── middleware.ts    # System prompt injection logic
 ├── translator.ts    # OpenAI ↔ Anthropic format translation
-├── model-mapper.ts  # Model name mapping (gpt-4 → claude-sonnet-4-5)
+├── model-mapper.ts  # Model name mapping (gpt-4 → claude-sonnet-5-5)
 └── logger.ts        # Verbosity-aware logging with endpoint distinction
 ```
 

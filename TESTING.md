@@ -181,7 +181,7 @@ This tests real-world compatibility with the official OpenAI SDK, including:
 curl -X POST http://localhost:3000/v1/chat/completions `
   -H "Content-Type: application/json" `
   -d '{
-    "model": "claude-opus-4-5",
+    "model": "claude-opus-5-5",
     "messages": [
       {"role": "system", "content": "You are a helpful assistant."},
       {"role": "user", "content": "Say hello!"}
@@ -195,7 +195,7 @@ curl -X POST http://localhost:3000/v1/chat/completions `
 curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "claude-opus-4-5",
+    "model": "claude-opus-5-5",
     "messages": [
       {"role": "system", "content": "You are a helpful assistant."},
       {"role": "user", "content": "Say hello!"}
@@ -215,20 +215,20 @@ curl -X POST http://localhost:3000/v1/chat/completions \
 Run with different models and check router logs:
 
 ```bash
-# Test claude-opus-4-5 → claude-opus-4-5
+# Test claude-opus-5-5 → claude-opus-5-5
 curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "claude-opus-4-5", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 10}'
+  -d '{"model": "claude-opus-5-5", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 10}'
 
-# Test claude-opus-4-5 → claude-haiku-4-5
+# Test gpt-3.5-turbo → claude-haiku-5-5
 curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "claude-opus-4-5", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 10}'
+  -d '{"model": "gpt-3.5-turbo", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 10}'
 ```
 
 **Check router logs for:**
-- `Model: claude-opus-4-5` (for claude-opus-4-5)
-- `Model: claude-haiku-4-5` (for claude-opus-4-5)
+- `Model: claude-opus-5-5` (for claude-opus-5-5, `claude-*` names pass through unchanged)
+- `Model: claude-haiku-5-5` (for gpt-3.5-turbo)
 
 ### Test 3: Streaming
 
@@ -237,7 +237,7 @@ curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -N \
   -d '{
-    "model": "claude-opus-4-5",
+    "model": "claude-opus-5-5",
     "messages": [{"role": "user", "content": "Count to 3"}],
     "stream": true,
     "max_tokens": 50
@@ -256,7 +256,7 @@ Test unsupported parameter `n > 1`:
 curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "claude-opus-4-5",
+    "model": "claude-opus-5-5",
     "messages": [{"role": "user", "content": "Hello"}],
     "n": 2,
     "max_tokens": 50
@@ -279,12 +279,12 @@ Send requests to both:
 # OpenAI endpoint
 curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "claude-opus-4-5", "messages": [{"role": "user", "content": "Hi from OpenAI"}], "max_tokens": 20}'
+  -d '{"model": "claude-opus-5-5", "messages": [{"role": "user", "content": "Hi from OpenAI"}], "max_tokens": 20}'
 
 # Anthropic endpoint
 curl -X POST http://localhost:3000/v1/messages \
   -H "Content-Type: application/json" \
-  -d '{"model": "claude-opus-4-5", "messages": [{"role": "user", "content": "Hi from Anthropic"}], "max_tokens": 20}'
+  -d '{"model": "claude-opus-5-5", "messages": [{"role": "user", "content": "Hi from Anthropic"}], "max_tokens": 20}'
 ```
 
 **Check router logs:**
@@ -314,7 +314,7 @@ const client = new OpenAI({
 async function test() {
   console.log('Testing basic completion...');
   const response = await client.chat.completions.create({
-    model: 'claude-opus-4-5',
+    model: 'claude-opus-5-5',
     messages: [
       { role: 'system', content: 'You are a helpful assistant.' },
       { role: 'user', content: 'Say hello!' }
@@ -327,7 +327,7 @@ async function test() {
 
   console.log('\nTesting streaming...');
   const stream = await client.chat.completions.create({
-    model: 'claude-opus-4-5',
+    model: 'claude-opus-5-5',
     messages: [{ role: 'user', content: 'Count to 3' }],
     stream: true,
     max_tokens: 50
@@ -355,25 +355,25 @@ node test-openai.mjs
 ### Test Environment Variable Override
 
 ```bash
-ANTHROPIC_DEFAULT_MODEL=claude-haiku-4-5 npm run router -- --enable-openai --verbose
+ANTHROPIC_DEFAULT_MODEL=claude-haiku-5-5 npm run router -- --enable-openai --verbose
 ```
 
 Send a request:
 ```bash
 curl -X POST http://localhost:3000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "claude-opus-4-5", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 10}'
+  -d '{"model": "gpt-4o", "messages": [{"role": "user", "content": "Hi"}], "max_tokens": 10}'
 ```
 
-**Check router logs:** Should show `Model: claude-haiku-4-5` (overridden)
+**Check router logs:** Should show `Model: claude-haiku-5-5` (overridden). `claude-*` names are not overridden.
 
 ### Test Custom Mappings File
 
 Create `.router-mappings.json`:
 ```json
 {
-  "gpt-5-experimental": "claude-sonnet-4",
-  "my-custom-model": "claude-haiku-4-5"
+  "gpt-5-experimental": "claude-opus-5-5",
+  "my-custom-model": "claude-haiku-5-5"
 }
 ```
 
@@ -404,7 +404,7 @@ npm run router -- --enable-openai --minimal
 
 **Expected output:**
 ```
-[10:30:45] [OpenAI] ✓ 200 claude-opus-4-5 (in:28 out:19)
+[10:30:45] [OpenAI] ✓ 200 claude-opus-5-5 (in:28 out:19)
 ```
 
 ### Medium (default)
@@ -415,7 +415,7 @@ npm run router -- --enable-openai
 **Expected output:**
 ```
 [2025-11-15T10:30:45.123Z] [abc123] Incoming OpenAI request
-  Model: claude-opus-4-5
+  Model: claude-opus-5-5
   Max tokens: 1000
   ✓ Translated OpenAI → Anthropic format
   ✓ Injected required system prompt
@@ -442,7 +442,7 @@ npm run router -- --enable-openai --verbose
 from langchain_openai import ChatOpenAI
 
 llm = ChatOpenAI(
-    model="claude-opus-4-5",
+    model="claude-opus-5-5",
     api_key="not-used",
     base_url="http://localhost:3000/v1"
 )
@@ -457,7 +457,7 @@ print(response.content)
 import litellm
 
 response = litellm.completion(
-    model="claude-opus-4-5",
+    model="claude-opus-5-5",
     messages=[{"role": "user", "content": "Hello!"}],
     api_base="http://localhost:3000/v1",
     api_key="not-used"

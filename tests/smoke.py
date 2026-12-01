@@ -78,7 +78,7 @@ def check_health():
 
 
 MESSAGE = {
-    "model": "claude-haiku-4-5",
+    "model": "claude-haiku-5-5",
     "max_tokens": 16,
     "messages": [{"role": "user", "content": "Say hello."}],
 }
@@ -166,7 +166,7 @@ def check_wrong_key():
 
 
 COUNT_TOKENS_MESSAGE = {
-    "model": "claude-haiku-4-5",
+    "model": "claude-haiku-5-5",
     "messages": [{"role": "user", "content": "Say hello."}],
 }
 

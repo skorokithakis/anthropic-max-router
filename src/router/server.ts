@@ -207,7 +207,7 @@ Options:
 
 Environment variables:
   ROUTER_PORT               Port to listen on (default: 3000)
-  ANTHROPIC_DEFAULT_MODEL   Override model mapping (e.g., claude-haiku-4-5)
+  ANTHROPIC_DEFAULT_MODEL   Override model mapping (e.g., claude-haiku-5-5)
 
 Examples:
   npm run router                          # Start Anthropic endpoint only
