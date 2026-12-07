@@ -356,14 +356,16 @@ When set, every request (except `/health`, and `/stats`, which has its own login
 
 Requests without a valid key receive a `401 Unauthorized` response.
 
-**Client names (`name:key`):** A client can prefix the key with a name of its choice, for example `alice:my-secret-key`, sent the same way (`x-api-key: alice:my-secret-key` or `Authorization: Bearer alice:my-secret-key`). The router splits the presented key at the *first* colon: everything before it is the client name, everything after it is checked against `ROUTER_API_KEY`. The usage of each request is then recorded under that name (see `/stats` below). A key sent without a name still works and is recorded under `unknown`.
+**Client names (`name:key`):** A client can prefix the key with a name of its choice, for example `alice:my-secret-key`, sent the same way (`x-api-key: alice:my-secret-key` or `Authorization: Bearer alice:my-secret-key`). The router splits the presented key at the *first* colon: everything before it is the client name, everything after it is checked against `ROUTER_API_KEY`. The usage of each request is then recorded under that name (see `/stats` below). A key sent without a name, or with an empty name, is recorded under `unknown`.
 
 Two consequences of splitting at the first colon:
 
 - A client name cannot contain a colon. Any further colons belong to the key.
 - If `ROUTER_API_KEY` itself contains a colon, every client must send it with a client-name prefix (an empty name, `:my:key`, works too). Sent bare, the router takes the text before the key's first colon to be a client name, the remainder does not match, and the request is rejected with `401`.
 
-**Usage stats page (`/stats`):** In authenticated proxy mode, open `http://localhost:3000/stats` in a browser to see a table with one row per client name and the request count, input, output, cache write and cache read tokens for today, the last 7 days, the last 30 days and all time. Windows are counted in UTC days with today included. The page is plain HTML with no JavaScript.
+**Usage stats page (`/stats`):** In authenticated proxy mode, open `http://localhost:3000/stats` in a browser to see usage per client. Two charts show the tokens used per day (stacked by client) and per client (largest first), and a table lists each client's request count, input, output, cache write and cache read tokens for today, the last 7 days, the last 30 days and all time. Windows are counted in UTC days with today included. The page is plain HTML with no JavaScript.
+
+A form above the charts picks the range (7, 30 or 90 days, the last 30 by default) and how the charts count tokens: all tokens weighted by price, uncached input (input plus cache write), cache read, or output. The weighting turns each token kind into roughly the same cost (input 1, cache write 1.25, cache read 0.05, output 5), based on the prices of one model; it is an estimate, because the router does not record which model a request used. With more than eight clients, the smallest are grouped as "other" in the charts; the table always lists every client.
 
 The browser asks for a username and password: the username is ignored, the password is `ROUTER_API_KEY` exactly as configured, without a client-name prefix. A missing or wrong password gets `401 Unauthorized`. When `ROUTER_API_KEY` is unset, `/stats` returns `404` and all usage is recorded under `unknown`.
 

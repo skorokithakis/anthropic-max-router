@@ -19,8 +19,8 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { createStreamUsageReader, StreamUsage } from './usage.js';
-import { getClientUsage, recordUsage } from './stats.js';
-import { extractBasicAuthPassword, renderStatsPage } from './stats-page.js';
+import { getClientUsage, getClientUsageInRange, recordUsage } from './stats.js';
+import { extractBasicAuthPassword, parseStatsFilters, renderStatsPage } from './stats-page.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -107,7 +107,7 @@ function isValidRouterApiKey(presented: string): boolean {
  * attributed per client; the rest is compared to ROUTER_API_KEY. Splitting at
  * the first colon is what lets ROUTER_API_KEY itself contain colons; the
  * price is that a client name cannot. A key without a colon is compared as a
- * whole and attributed to 'unknown'.
+ * whole and attributed to 'unknown', and so is one with an empty name.
  */
 function requireRouterApiKey(req: Request, res: Response, next: () => void): void {
   if (!ROUTER_API_KEY) {
@@ -122,8 +122,11 @@ function requireRouterApiKey(req: Request, res: Response, next: () => void): voi
     const separatorIndex = presented.indexOf(':');
     const secret = separatorIndex === -1 ? presented : presented.slice(separatorIndex + 1);
     if (isValidRouterApiKey(secret)) {
-      res.locals.clientName =
-        separatorIndex === -1 ? 'unknown' : presented.slice(0, separatorIndex);
+      // An empty name (":<ROUTER_API_KEY>") is a key sent without a name by
+      // someone whose key contains a colon, which cannot be sent bare, so it
+      // gets the same attribution as a nameless key.
+      const clientName = separatorIndex === -1 ? '' : presented.slice(0, separatorIndex);
+      res.locals.clientName = clientName === '' ? 'unknown' : clientName;
       next();
       return;
     }
@@ -288,9 +291,25 @@ if (ROUTER_API_KEY) {
         .send('Authentication required.');
       return;
     }
+    const filters = parseStatsFilters(req.query.days, req.query.tokens);
+    if (filters === null) {
+      res
+        .status(400)
+        .type('text/plain')
+        .send('days must be 7, 30 or 90 and tokens must be all, uncached, cached or output.');
+      return;
+    }
+    // One instant for the table windows, the chart data and the labels, so
+    // that a request that straddles UTC midnight does not mix two days.
+    const now = new Date();
     // The page carries client names and is protected by a password, so it must
     // not be kept in a browser or proxy cache.
-    res.set('Cache-Control', 'no-store').type('html').send(renderStatsPage(getClientUsage()));
+    res
+      .set('Cache-Control', 'no-store')
+      .type('html')
+      .send(
+        renderStatsPage(getClientUsage(now), getClientUsageInRange(filters.days, now), filters, now)
+      );
   });
 }
 

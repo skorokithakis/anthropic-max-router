@@ -64,6 +64,12 @@ export interface ClientUsage {
   allTime: DayCounters;
 }
 
+/** One client's recorded days, keyed by UTC date (YYYY-MM-DD). */
+export interface ClientDays {
+  clientName: string;
+  days: Map<string, DayCounters>;
+}
+
 const ONE_DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
 
 function addCounters(total: DayCounters, counters: DayCounters): void {
@@ -80,14 +86,17 @@ function addCounters(total: DayCounters, counters: DayCounters): void {
  * so "last 7 days" is today plus the six days before it. Days later than
  * today, which only arise if the system clock was moved back after usage was
  * recorded, count towards all time only.
+ *
+ * `now` is passed in rather than read from the clock so that one page render
+ * can use the same instant for everything it shows; a request that straddles
+ * UTC midnight would otherwise label one range and count another.
  */
-export function getClientUsage(): ClientUsage[] {
-  const today = new Date();
-  const todayString = today.toISOString().slice(0, 10);
-  const lastSevenDaysStart = new Date(today.getTime() - 6 * ONE_DAY_IN_MILLISECONDS)
+export function getClientUsage(now: Date): ClientUsage[] {
+  const todayString = now.toISOString().slice(0, 10);
+  const lastSevenDaysStart = new Date(now.getTime() - 6 * ONE_DAY_IN_MILLISECONDS)
     .toISOString()
     .slice(0, 10);
-  const lastThirtyDaysStart = new Date(today.getTime() - 29 * ONE_DAY_IN_MILLISECONDS)
+  const lastThirtyDaysStart = new Date(now.getTime() - 29 * ONE_DAY_IN_MILLISECONDS)
     .toISOString()
     .slice(0, 10);
 
@@ -117,6 +126,36 @@ export function getClientUsage(): ClientUsage[] {
     }
     return usage;
   });
+}
+
+/**
+ * Returns each client's daily counters for the last given number of UTC days,
+ * today included, sorted by client name. The charts on the stats page draw one
+ * bar per day, so they need the days individually rather than summed into the
+ * windows of getClientUsage. Days later than today are left out, as they are
+ * there. Clients with nothing recorded in the range are left out, since the
+ * charts have nothing to draw for them; the table still lists them. `now`
+ * is passed in for the same reason as in getClientUsage.
+ */
+export function getClientUsageInRange(days: number, now: Date): ClientDays[] {
+  const todayString = now.toISOString().slice(0, 10);
+  const firstDay = new Date(now.getTime() - (days - 1) * ONE_DAY_IN_MILLISECONDS)
+    .toISOString()
+    .slice(0, 10);
+
+  const activeClients: ClientDays[] = [];
+  for (const clientName of [...stats.keys()].sort()) {
+    const rangeDays = new Map<string, DayCounters>();
+    for (const [day, counters] of stats.get(clientName) as Map<string, DayCounters>) {
+      if (day >= firstDay && day <= todayString) {
+        rangeDays.set(day, counters);
+      }
+    }
+    if (rangeDays.size > 0) {
+      activeClients.push({ clientName, days: rangeDays });
+    }
+  }
+  return activeClients;
 }
 
 async function saveStats(): Promise<void> {
