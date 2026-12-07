@@ -19,6 +19,9 @@ services:
       # No default: an unset ROUTER_API_KEY disables client authentication, so
       # it must be provided explicitly in production.
       - ROUTER_API_KEY
+      # Passed through ahead of router support, so the token is already in the
+      # container when the code starts reading it.
+      - CLAUDE_CODE_OAUTH_TOKEN
     volumes:
       - data:/data
 
