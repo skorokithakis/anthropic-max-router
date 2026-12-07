@@ -10,10 +10,14 @@ dist/
 .env.local
 .env.*.local
 
-# OAuth tokens (NEVER commit these!)
+<arg_value># OAuth tokens (NEVER commit these!)
 .oauth-tokens.json
 tokens.json
 *.tokens.json
+
+# Per-client usage statistics (contain client names)
+.router-stats.json
+.router-stats.json.*.tmp
 
 # API keys and secrets (NEVER commit these!)
 *.key

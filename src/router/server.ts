@@ -18,6 +18,9 @@ import {
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { createStreamUsageReader, StreamUsage } from './usage.js';
+import { getClientUsage, recordUsage } from './stats.js';
+import { extractBasicAuthPassword, renderStatsPage } from './stats-page.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -97,24 +100,41 @@ function isValidRouterApiKey(presented: string): boolean {
  * Middleware that enforces ROUTER_API_KEY authentication when the env var is
  * set. Requests that do not present the correct key receive a 401 response.
  * When ROUTER_API_KEY is unset this middleware is a no-op.
+ *
+ * When the env var is set, the presented key may be prefixed with a client
+ * name: "name:<ROUTER_API_KEY>". The name is everything before the FIRST
+ * colon and is exposed as res.locals.clientName so that usage can be
+ * attributed per client; the rest is compared to ROUTER_API_KEY. Splitting at
+ * the first colon is what lets ROUTER_API_KEY itself contain colons; the
+ * price is that a client name cannot. A key without a colon is compared as a
+ * whole and attributed to 'unknown'.
  */
 function requireRouterApiKey(req: Request, res: Response, next: () => void): void {
   if (!ROUTER_API_KEY) {
+    // No router authentication means the presented key is the client's own
+    // upstream credential, so there is no name to split off.
+    res.locals.clientName = 'unknown';
     next();
     return;
   }
   const presented = extractPresentedKey(req);
-  if (!presented || !isValidRouterApiKey(presented)) {
-    res.status(401).json({
-      type: 'error',
-      error: {
-        type: 'authentication_error',
-        message: 'Invalid or missing API key.',
-      },
-    });
-    return;
+  if (presented) {
+    const separatorIndex = presented.indexOf(':');
+    const secret = separatorIndex === -1 ? presented : presented.slice(separatorIndex + 1);
+    if (isValidRouterApiKey(secret)) {
+      res.locals.clientName =
+        separatorIndex === -1 ? 'unknown' : presented.slice(0, separatorIndex);
+      next();
+      return;
+    }
   }
-  next();
+  res.status(401).json({
+    type: 'error',
+    error: {
+      type: 'authentication_error',
+      message: 'Invalid or missing API key.',
+    },
+  });
 }
 
 // Endpoint configuration
@@ -250,6 +270,30 @@ app.get('/health', (_req: Request, res: Response) => {
 // Enforce ROUTER_API_KEY on every request when the env var is set. Placed
 // before express.json() so unauthenticated requests are rejected before the
 // body is parsed, avoiding unnecessary memory allocation for large payloads.
+// The stats page is only registered when ROUTER_API_KEY is set: with no key
+// there is nothing to check a password against, and the usage file is not
+// worth exposing unauthenticated, so the route answers 404 instead. Like
+// /health it sits before requireRouterApiKey, because a request to it cannot
+// carry the key the middleware expects: a browser visiting the address bar
+// sends no custom header, and the Basic password is the whole key rather than
+// the "name:key" form the middleware splits.
+if (ROUTER_API_KEY) {
+  app.get('/stats', (req: Request, res: Response) => {
+    const password = extractBasicAuthPassword(req.headers['authorization']);
+    if (password === null || !isValidRouterApiKey(password)) {
+      res
+        .status(401)
+        .set('WWW-Authenticate', 'Basic realm="router stats"')
+        .type('text/plain')
+        .send('Authentication required.');
+      return;
+    }
+    // The page carries client names and is protected by a password, so it must
+    // not be kept in a browser or proxy cache.
+    res.set('Cache-Control', 'no-store').type('html').send(renderStatsPage(getClientUsage()));
+  });
+}
+
 app.use(requireRouterApiKey);
 
 // Parse JSON request bodies with increased limit for large payloads
@@ -363,11 +407,20 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
       res.status(response.status);
-      // Pipe the Anthropic response stream directly to the client
+      // Pipe the Anthropic response stream directly to the client. The same
+      // chunks are handed to the usage reader on the way through, so the
+      // client's bytes are untouched while the usage in them is recorded.
+      const usageReader = createStreamUsageReader();
       for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
         res.write(chunk);
+        usageReader.push(chunk);
       }
       res.end();
+      // A stream that ended without a message_start (an upstream error sent as
+      // an event) has no usage, so there is nothing to record.
+      if (usageReader.streamUsage.usage) {
+        await recordUsage(res.locals.clientName, usageReader.streamUsage.usage);
+      }
       // Logging for streaming responses
       logger.logRequest(requestId, timestamp, originalRequest, hadSystemPrompt, {
         status: response.status,
@@ -380,6 +433,10 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
         data: responseData,
       });
       res.status(response.status).json(responseData);
+      // Error responses carry no usage and are not counted as requests.
+      if (responseData.usage) {
+        await recordUsage(res.locals.clientName, responseData.usage);
+      }
     }
   } catch (error) {
     // Log the error
@@ -539,16 +596,23 @@ const handleChatCompletionsRequest = async (req: Request, res: Response) => {
       // Generate a message ID for the stream
       const messageId = `chatcmpl-${requestId}`;
 
-      // Translate Anthropic stream to OpenAI format
+      // Translate Anthropic stream to OpenAI format. The translator reads the
+      // Anthropic events anyway, so it fills in the usage instead of parsing
+      // the stream a second time.
+      const streamUsage: StreamUsage = { usage: undefined };
       for await (const chunk of translateAnthropicStreamToOpenAI(
         response.body as AsyncIterable<Uint8Array>,
         openaiRequest.model,
-        messageId
+        messageId,
+        streamUsage
       )) {
         res.write(chunk);
       }
 
       res.end();
+      if (streamUsage.usage) {
+        await recordUsage(res.locals.clientName, streamUsage.usage);
+      }
 
       // Log streaming response
       logger.logRequest(
@@ -592,6 +656,7 @@ const handleChatCompletionsRequest = async (req: Request, res: Response) => {
       );
 
       res.status(response.status).json(openaiResponse);
+      await recordUsage(res.locals.clientName, anthropicResponse.usage);
     }
   } catch (error) {
     // Log the error
@@ -729,6 +794,9 @@ async function startRouter() {
 
     if (ROUTER_API_KEY) {
       logger.startup('🔐 Authenticated proxy mode: ENABLED (ROUTER_API_KEY is set)');
+      logger.startup(
+        `📊 Usage per client: http://localhost:${PORT}/stats (HTTP Basic auth, password = ROUTER_API_KEY)`
+      );
       logger.startup('🔑 Bearer token passthrough: DISABLED - all requests use router OAuth');
     } else if (endpointConfig.allowBearerPassthrough) {
       logger.startup('🔑 Bearer token passthrough: ENABLED - clients can use their own API keys');

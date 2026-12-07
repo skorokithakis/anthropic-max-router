@@ -350,11 +350,22 @@ This is useful when you expose the router on a network and want to prevent unaut
 ROUTER_API_KEY=my-secret-key npm run router
 ```
 
-When set, every request (except `/health`) must include the key via either:
+When set, every request (except `/health`, and `/stats`, which has its own login described below) must include the key via either:
 - `Authorization: Bearer my-secret-key`
 - `x-api-key: my-secret-key`
 
 Requests without a valid key receive a `401 Unauthorized` response.
+
+**Client names (`name:key`):** A client can prefix the key with a name of its choice, for example `alice:my-secret-key`, sent the same way (`x-api-key: alice:my-secret-key` or `Authorization: Bearer alice:my-secret-key`). The router splits the presented key at the *first* colon: everything before it is the client name, everything after it is checked against `ROUTER_API_KEY`. The usage of each request is then recorded under that name (see `/stats` below). A key sent without a name still works and is recorded under `unknown`.
+
+Two consequences of splitting at the first colon:
+
+- A client name cannot contain a colon. Any further colons belong to the key.
+- If `ROUTER_API_KEY` itself contains a colon, every client must send it with a client-name prefix (an empty name, `:my:key`, works too). Sent bare, the router takes the text before the key's first colon to be a client name, the remainder does not match, and the request is rejected with `401`.
+
+**Usage stats page (`/stats`):** In authenticated proxy mode, open `http://localhost:3000/stats` in a browser to see a table with one row per client name and the request count, input, output, cache write and cache read tokens for today, the last 7 days, the last 30 days and all time. Windows are counted in UTC days with today included. The page is plain HTML with no JavaScript.
+
+The browser asks for a username and password: the username is ignored, the password is `ROUTER_API_KEY` exactly as configured, without a client-name prefix. A missing or wrong password gets `401 Unauthorized`. When `ROUTER_API_KEY` is unset, `/stats` returns `404` and all usage is recorded under `unknown`.
 
 **Interaction with bearer passthrough:** Bearer passthrough is automatically disabled in this mode. All Anthropic calls use the router's own OAuth token — the key is only used to authenticate the client to the router, not forwarded to Anthropic.
 

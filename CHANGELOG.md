@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 
+## Unreleased
+
+### Added
+- **Usage stats page at `/stats`** - A server-rendered HTML table, one row per client, showing request count, input, output, cache write and cache read tokens for today, the last 7 days, the last 30 days and all time (UTC days, today included). Available in authenticated proxy mode only; the browser's password prompt takes `ROUTER_API_KEY` as the password with any username. Without `ROUTER_API_KEY` the route returns `404`.
+- **Per-client usage recording** - When `ROUTER_API_KEY` is set, a client can send its key as `name:<ROUTER_API_KEY>` (via `x-api-key` or `Authorization: Bearer`) and its usage is recorded under that name. The split is at the first colon, so a client name cannot contain a colon, and a `ROUTER_API_KEY` that contains a colon must always be sent with a name prefix. Usage is stored in `.router-stats.json` in the working directory.
+
 ## [1.4.2] - 2025-12-12
 
 ### Added
