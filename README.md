@@ -206,6 +206,7 @@ A standalone HTTP proxy server with **dual API endpoints** (Anthropic + OpenAI) 
 **Supports both API formats:**
 - `/v1/messages` - Native Anthropic Messages API
 - `/v1/messages/count_tokens` - Anthropic token counting passthrough
+- `/v1/models` - Anthropic model list passthrough
 - `/v1/chat/completions` - OpenAI Chat Completions API (auto-translates to Anthropic)
 
 Works with tools built for either Anthropic or OpenAI - just point them to `http://localhost:3000`!
@@ -385,7 +386,7 @@ The browser asks for a username and password: the username is ignored, the passw
 
 **Interaction with bearer passthrough:** Bearer passthrough is automatically disabled in this mode. All Anthropic calls use the router's own OAuth token — the key is only used to authenticate the client to the router, not forwarded to Anthropic.
 
-**`/v1/models` limitation:** This endpoint returns `501 Not Implemented` in authenticated proxy mode. It normally requires a real Anthropic API key passed through from the client, which is incompatible with this mode.
+**`/v1/models`:** This endpoint works in this mode. The router forwards the request to Anthropic with its own OAuth token, so there is nothing to pass through from the client.
 
 **`/health` is always unauthenticated** and can be used for liveness checks without a key.
 
@@ -456,27 +457,30 @@ curl -X POST http://localhost:3000/v1/chat/completions \
 ```
 
 #### **`GET /v1/models`** - List Available Models
-Returns a list of available Claude models from Anthropic.
-
-**⚠️ Important:** This endpoint requires an Anthropic API key (not OAuth). The API key is **only used for this endpoint** - all other endpoints use OAuth authentication.
+Lists the models available to the credential the request is sent with. The response is Anthropic's model list, passed through unchanged (it is not converted to the OpenAI list format).
 
 ```bash
-curl http://localhost:3000/v1/models \
-  -H "x-api-key: sk-ant-api03-..."
+curl http://localhost:3000/v1/models
 ```
 
-**Why an API key?** Anthropic's `/v1/models` endpoint doesn't support OAuth authentication - it requires an API key. When you provide one, the router proxies your request to Anthropic's API to fetch the current model list.
+The request reaches Anthropic with the same credential, `anthropic-version` and `anthropic-beta` headers as a `/v1/messages` request would:
 
-**Without an API key:**
-```json
-{
-  "type": "error",
-  "error": {
-    "type": "authentication_error",
-    "message": "x-api-key header is required for /v1/models endpoint. Note: API key is only used for this endpoint; other endpoints use OAuth authentication."
-  }
-}
+- **Bearer passthrough enabled (default):** a client `Authorization: Bearer` token is sent to Anthropic as-is. Without one, the router uses its own OAuth token.
+- **`--disable-bearer-passthrough` or `ROUTER_API_KEY` set:** the router always uses its own OAuth token.
+
+The query string is forwarded as-is, so Anthropic's pagination parameters (`limit`, `after_id`, `before_id`) work:
+
+```bash
+curl "http://localhost:3000/v1/models?limit=5"
 ```
+
+Each model entry has an `id`, and the list ends with `last_id`. To get the next page, pass that `last_id` as `after_id`:
+
+```bash
+curl "http://localhost:3000/v1/models?limit=5&after_id=<last_id from the previous response>"
+```
+
+A client that sends a key in the `x-api-key` header instead of `Authorization: Bearer` does not have that key forwarded; the router sends its own OAuth token.
 
 #### **`GET /health`** - Health check
 ```bash

@@ -152,6 +152,30 @@ const endpointConfig = {
   allowBearerPassthrough: true, // default - allow clients to use their own bearer tokens
 };
 
+/**
+ * Picks the credential an Anthropic call is sent with: the client's own
+ * bearer token when bearer passthrough is enabled and one was presented,
+ * otherwise the router's OAuth token (refreshed if needed).
+ * @param req Express request object
+ * @param requestId Identifier used in the log lines
+ * @returns The access token to send as Authorization: Bearer
+ */
+async function selectAccessToken(req: Request, requestId: string): Promise<string> {
+  const clientBearerToken = extractBearerToken(req);
+  if (endpointConfig.allowBearerPassthrough && clientBearerToken !== null) {
+    if (logger['level'] === 'maximum') {
+      logger.info(`[Passthrough] Using client bearer token for request ${requestId}`);
+    }
+    return clientBearerToken;
+  }
+  // Get a valid OAuth access token (auto-refreshes if needed)
+  const accessToken = await getValidAccessToken();
+  if (logger['level'] === 'maximum') {
+    logger.info(`[OAuth] Using router OAuth token for request ${requestId}`);
+  }
+  return accessToken;
+}
+
 // Parse command line arguments
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -265,6 +289,7 @@ const app = express();
 // Anthropic API configuration
 const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_COUNT_TOKENS_URL = 'https://api.anthropic.com/v1/messages/count_tokens';
+const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models';
 const ANTHROPIC_VERSION = '2023-06-01';
 const ANTHROPIC_BETA =
   'oauth-2025-04-20,claude-code-20250219,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14';
@@ -323,53 +348,41 @@ app.use(requireRouterApiKey);
 // Parse JSON request bodies with increased limit for large payloads
 app.use(express.json({ limit: '50mb' }));
 
-// OpenAI Models endpoint - proxy to Anthropic API with API key.
-// When ROUTER_API_KEY is set the router uses its own OAuth token for all
-// Anthropic calls and never receives a client Anthropic API key, so it cannot
-// forward a key to the upstream /v1/models endpoint.
+// Models endpoint. It is forwarded to Anthropic with the same credential,
+// version and beta headers as /v1/messages, so it works the same way in
+// every authentication mode. Anthropic accepts an OAuth token here only with
+// the oauth-2025-04-20 beta, which ANTHROPIC_BETA always includes.
+// The response is passed through unchanged, so it stays in Anthropic's
+// format rather than the OpenAI list format some clients expect here.
 app.get('/v1/models', async (req: Request, res: Response) => {
-  if (ROUTER_API_KEY) {
-    res.status(501).json({
-      type: 'error',
-      error: {
-        type: 'not_implemented',
-        message:
-          '/v1/models is not available in authenticated proxy mode (ROUTER_API_KEY is set). The router uses its own OAuth token and cannot forward a client Anthropic API key to the upstream endpoint.',
-      },
-    });
-    return;
-  }
+  const requestId = Math.random().toString(36).substring(7);
 
   try {
-    // Check for API key in headers
-    const apiKey =
-      req.headers['x-api-key'] ||
-      (req.headers['authorization']?.startsWith('Bearer ')
-        ? req.headers['authorization'].substring(7)
-        : null);
+    const accessToken = await selectAccessToken(req, requestId);
 
-    if (!apiKey) {
-      res.status(401).json({
-        type: 'error',
-        error: {
-          type: 'authentication_error',
-          message:
-            'x-api-key header is required for /v1/models endpoint. Note: API key is only used for this endpoint; other endpoints use OAuth authentication.',
-        },
-      });
-      return;
-    }
+    // The raw query is taken from the original URL rather than rebuilt from
+    // req.query, which would re-encode the values. Express's request type has
+    // no `querystring` property.
+    const queryString = new URL(req.originalUrl, 'http://localhost').search;
 
-    const response = await fetch('https://api.anthropic.com/v1/models', {
+    const response = await fetch(`${ANTHROPIC_MODELS_URL}${queryString}`, {
       method: 'GET',
       headers: {
-        'x-api-key': apiKey as string,
+        Authorization: `Bearer ${accessToken}`,
         'anthropic-version': ANTHROPIC_VERSION,
+        'anthropic-beta': mergeBetaHeader(ANTHROPIC_BETA, req.headers['anthropic-beta']),
       },
     });
 
-    const data = await response.json();
-    res.status(response.status).json(data);
+    // The body is written with res.end rather than res.send or res.json.
+    // res.send generates an ETag from the body and answers 304 to a matching
+    // If-None-Match, which would turn an upstream 200 into a bodyless 304.
+    // Anthropic always sends a content type; the fallback covers a response
+    // without one.
+    res
+      .status(response.status)
+      .type(response.headers.get('content-type') ?? 'application/json')
+      .end(await response.text());
   } catch (error) {
     res.status(500).json({
       type: 'error',
@@ -395,23 +408,7 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
     // Ensure the required system prompt is present
     const modifiedRequest = ensureRequiredSystemPrompt(originalRequest);
 
-    // Determine which authentication method to use
-    const clientBearerToken = extractBearerToken(req);
-    const usePassthrough = endpointConfig.allowBearerPassthrough && clientBearerToken !== null;
-
-    let accessToken: string;
-    if (usePassthrough) {
-      accessToken = clientBearerToken!;
-      if (logger['level'] === 'maximum') {
-        logger.info(`[Passthrough] Using client bearer token for request ${requestId}`);
-      }
-    } else {
-      // Get a valid OAuth access token (auto-refreshes if needed)
-      accessToken = await getValidAccessToken();
-      if (logger['level'] === 'maximum') {
-        logger.info(`[OAuth] Using router OAuth token for request ${requestId}`);
-      }
-    }
+    const accessToken = await selectAccessToken(req, requestId);
 
     // Forward the request to Anthropic API
     const response = await fetch(ANTHROPIC_API_URL, {
@@ -508,23 +505,7 @@ const handleCountTokensRequest = async (req: Request, res: Response) => {
   const requestId = Math.random().toString(36).substring(7);
 
   try {
-    // Determine which authentication method to use
-    const clientBearerToken = extractBearerToken(req);
-    const usePassthrough = endpointConfig.allowBearerPassthrough && clientBearerToken !== null;
-
-    let accessToken: string;
-    if (usePassthrough) {
-      accessToken = clientBearerToken!;
-      if (logger['level'] === 'maximum') {
-        logger.info(`[Passthrough] Using client bearer token for request ${requestId}`);
-      }
-    } else {
-      // Get a valid OAuth access token (auto-refreshes if needed)
-      accessToken = await getValidAccessToken();
-      if (logger['level'] === 'maximum') {
-        logger.info(`[OAuth] Using router OAuth token for request ${requestId}`);
-      }
-    }
+    const accessToken = await selectAccessToken(req, requestId);
 
     // Forward the request body as-is
     const response = await fetch(ANTHROPIC_COUNT_TOKENS_URL, {
@@ -577,23 +558,7 @@ const handleChatCompletionsRequest = async (req: Request, res: Response) => {
     // Ensure the required system prompt is present
     const modifiedRequest = ensureRequiredSystemPrompt(anthropicRequest);
 
-    // Determine which authentication method to use
-    const clientBearerToken = extractBearerToken(req);
-    const usePassthrough = endpointConfig.allowBearerPassthrough && clientBearerToken !== null;
-
-    let accessToken: string;
-    if (usePassthrough) {
-      accessToken = clientBearerToken!;
-      if (logger['level'] === 'maximum') {
-        logger.info(`[Passthrough] Using client bearer token for request ${requestId}`);
-      }
-    } else {
-      // Get a valid OAuth access token (auto-refreshes if needed)
-      accessToken = await getValidAccessToken();
-      if (logger['level'] === 'maximum') {
-        logger.info(`[OAuth] Using router OAuth token for request ${requestId}`);
-      }
-    }
+    const accessToken = await selectAccessToken(req, requestId);
 
     // Forward the request to Anthropic API
     const response = await fetch(ANTHROPIC_API_URL, {
