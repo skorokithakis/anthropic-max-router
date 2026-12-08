@@ -4,10 +4,13 @@
  * browser's address bar with nothing but HTTP Basic auth. The only JavaScript
  * is one inline script that replaces the native tooltips of the chart bars
  * with styled ones (see TOOLTIP_SCRIPT); without it the page still works.
+ * The rules it shares with the other pages of the router are in
+ * BASE_PAGE_STYLE (html.ts); the rules below its placeholder are this page's
+ * own.
  */
 
 import { DayCounters, GroupDays, Grouping } from './stats.js';
-import { escapeHtml, formatNumber } from './html.js';
+import { BASE_PAGE_STYLE, escapeHtml, formatNumber } from './html.js';
 import { TOKEN_MEASURES, TokenMeasure } from './token-measures.js';
 import {
   formatDay,
@@ -290,13 +293,7 @@ export function renderStatsPage(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Router usage</title>
 <style>
-body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; line-height: 1.4; }
-h1 { font-size: 1.5rem; }
-h2 { font-size: 1.1rem; margin: 2rem 0 0.5rem; }
-p { margin: 0.5rem 0; }
-form { display: flex; gap: 1rem; align-items: end; margin: 1rem 0 0.5rem; }
-label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
-select, button { font: inherit; padding: 0.25rem 0.5rem; border: 1px solid #888; border-radius: 3px; background: #fff; color: inherit; }
+${BASE_PAGE_STYLE}
 /* A select is as wide as its longest option, and client names can be arbitrarily long, so the Client select is capped and cuts long names when closed. The full name is in the table and the chart tooltips. */
 /* The chart tooltip is created by the script at the end of the page and positioned by it next to the cursor, in page coordinates of the viewport (position: fixed), so its offsets are the same numbers as the pointer events give. It is a two-column grid: labels on the left, values right-aligned with tabular numbers, and the lines with no value (the heading, the Models or Clients line) across both columns. Space padding could not line the values up in the page's proportional font. The label column is as wide as its widest label and the value column takes the rest, so that a long name wraps instead of widening the tooltip past its cap; the cap is the viewport less the script's margin, so the tooltip always fits whatever the window's width. It applies to the box with its padding and border (box-sizing: border-box), since it is the whole box that has to fit. overflow-wrap: anywhere also breaks a name with no space in it. */
 /* The [hidden] rule is needed because a display of its own overrides the browser's rule for the hidden attribute. */
@@ -305,7 +302,6 @@ select, button { font: inherit; padding: 0.25rem 0.5rem; border: 1px solid #888;
 .chart-tooltip-value { text-align: right; font-variant-numeric: tabular-nums; }
 .chart-tooltip-line { grid-column: 1 / -1; }
 select { max-width: 16rem; white-space: nowrap; text-overflow: ellipsis; }
-button { cursor: pointer; }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; padding: 0; margin: 0; font-size: 0.9rem; }
 .legend li { display: flex; align-items: center; gap: 0.4rem; }
 .legend .swatch { width: 0.8rem; height: 0.8rem; display: inline-block; }
@@ -315,13 +311,6 @@ button { cursor: pointer; }
 .chart .axis { stroke: #888; }
 .chart .bar:hover { stroke: #1a1a1a; }
 .chart .group-label div { height: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; font-size: 12px; color: #444; }
-.note, .empty { color: #555; font-size: 0.9rem; }
-.table-scroll { overflow-x: auto; max-width: 100%; }
-table { border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 0.9rem; }
-th, td { padding: 0.35rem 0.7rem; text-align: right; border-bottom: 1px solid #e0e0e0; }
-thead th { border-bottom: 1px solid #bbb; vertical-align: bottom; }
-tbody th[scope='row'] { text-align: left; font-weight: 400; }
-tbody tr:hover { background: #f4f4f4; }
 </style>
 </head>
 <body>

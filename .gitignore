@@ -18,6 +18,8 @@ tokens.json
 # Per-client usage statistics (contain client names)
 .router-stats.json
 .router-stats.json.*.tmp
+.router-keys.json
+.router-keys.json.*.tmp
 
 # API keys and secrets (NEVER commit these!)
 *.key

@@ -29,11 +29,22 @@ export interface RouterResponse {
   body: string;
 }
 
+export interface RequestOptions {
+  headers?: Record<string, string>;
+  /** The body as it is sent; a request without one sends nothing. */
+  body?: string;
+}
+
 export interface TestRouter {
   baseUrl: string;
   upstreamRequests: UpstreamRequest[];
   queueResponse(response: Response): void;
   post(path: string, body: unknown, headers?: Record<string, string>): Promise<RouterResponse>;
+  /**
+   * Sends a request of any method with the headers and the body given, as they are. `post` is
+   * this with a JSON body; the pages of the router are reached with this one.
+   */
+  request(method: string, path: string, options?: RequestOptions): Promise<RouterResponse>;
   readUsageFile(): string;
   /**
    * Resolves once at least `count` requests have been recorded. The router records a request's
@@ -110,6 +121,40 @@ export async function startTestRouter(options: { routerApiKey?: string }): Promi
   await new Promise<void>((resolve) => server.on('listening', resolve));
   const port = (server.address() as AddressInfo).port;
 
+  function request(
+    method: string,
+    path: string,
+    options: RequestOptions = {}
+  ): Promise<RouterResponse> {
+    return new Promise((resolve, reject) => {
+      const outgoing = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          method,
+          path,
+          headers: options.headers ?? {},
+        },
+        (incoming) => {
+          let text = '';
+          incoming.setEncoding('utf8');
+          incoming.on('data', (chunk) => {
+            text += chunk;
+          });
+          incoming.on('end', () => {
+            resolve({
+              status: incoming.statusCode as number,
+              headers: incoming.headers,
+              body: text,
+            });
+          });
+        }
+      );
+      outgoing.on('error', reject);
+      outgoing.end(options.body);
+    });
+  }
+
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     upstreamRequests,
@@ -121,34 +166,14 @@ export async function startTestRouter(options: { routerApiKey?: string }): Promi
       body: unknown,
       headers: Record<string, string> = {}
     ): Promise<RouterResponse> {
-      return new Promise((resolve, reject) => {
-        const outgoing = httpRequest(
-          {
-            host: '127.0.0.1',
-            port,
-            method: 'POST',
-            path,
-            headers: { 'content-type': 'application/json', ...headers },
-          },
-          (incoming) => {
-            let text = '';
-            incoming.setEncoding('utf8');
-            incoming.on('data', (chunk) => {
-              text += chunk;
-            });
-            incoming.on('end', () => {
-              resolve({
-                status: incoming.statusCode as number,
-                headers: incoming.headers,
-                body: text,
-              });
-            });
-          }
-        );
-        outgoing.on('error', reject);
-        outgoing.end(JSON.stringify(body));
+      return request('POST', path, {
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
       });
     },
+    request,
+
+
     readUsageFile(): string {
       return readUsageFile();
     },

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import express, { Request, Response } from 'express';
+import express, { Request, RequestHandler, Response } from 'express';
 import readline from 'readline';
 import crypto from 'crypto';
 import {
@@ -10,6 +10,13 @@ import {
   saveTokens,
 } from '../token-manager.js';
 import { startOAuthFlow, exchangeCodeForTokens } from '../oauth.js';
+import { lookup as lookupIssuedApiKey } from './api-keys.js';
+import {
+  create as createApiKey,
+  list as listIssuedApiKeys,
+  revoke as revokeApiKey,
+} from './api-keys.js';
+import { ADMIN_FORM_TOKEN_FIELD, renderAdminPage } from './admin-page.js';
 import { ensureRequiredSystemPrompt, mergeBetaHeader, stripUnknownFields } from './middleware.js';
 import { AnthropicRequest, AnthropicResponse, OpenAIChatCompletionRequest } from '../types.js';
 import { logger } from './logger.js';
@@ -113,19 +120,24 @@ function extractPresentedKey(req: Request): string | null {
 }
 
 /**
+ * Compares two secrets in a way that takes the same time whatever they are,
+ * so that a measured response does not reveal how much of a guess was right.
+ */
+function matchesInConstantTime(presented: string, secret: string): boolean {
+  // HMAC both values with the same nonce so timingSafeEqual always receives
+  // 32-byte digests. Without this, comparing raw buffers of different lengths
+  // requires an early return that leaks the configured key length via timing.
+  const expected = crypto.createHmac('sha256', HMAC_KEY).update(secret).digest();
+  const actual = crypto.createHmac('sha256', HMAC_KEY).update(presented).digest();
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+/**
  * Returns true when the presented key matches ROUTER_API_KEY using a
  * constant-time comparison to prevent timing attacks.
  */
 function isValidRouterApiKey(presented: string): boolean {
-  if (!ROUTER_API_KEY) {
-    return false;
-  }
-  // HMAC both values with the same nonce so timingSafeEqual always receives
-  // 32-byte digests. Without this, comparing raw buffers of different lengths
-  // requires an early return that leaks the configured key length via timing.
-  const expected = crypto.createHmac('sha256', HMAC_KEY).update(ROUTER_API_KEY).digest();
-  const actual = crypto.createHmac('sha256', HMAC_KEY).update(presented).digest();
-  return crypto.timingSafeEqual(expected, actual);
+  return ROUTER_API_KEY !== undefined && matchesInConstantTime(presented, ROUTER_API_KEY);
 }
 
 /**
@@ -133,13 +145,18 @@ function isValidRouterApiKey(presented: string): boolean {
  * set. Requests that do not present the correct key receive a 401 response.
  * When ROUTER_API_KEY is unset this middleware is a no-op.
  *
- * When the env var is set, the presented key may be prefixed with a client
- * name: "name:<ROUTER_API_KEY>". The name is everything before the FIRST
- * colon and is exposed as res.locals.clientName so that usage can be
- * attributed per client; the rest is compared to ROUTER_API_KEY. Splitting at
- * the first colon is what lets ROUTER_API_KEY itself contain colons; the
- * price is that a client name cannot. A key without a colon is compared as a
- * whole and attributed to 'unknown', and so is one with an empty name.
+ * When the env var is set, a presented key is first looked up among the keys
+ * issued to single clients (api-keys.ts); a key found there is attributed to
+ * the client name it was issued under. A key that is not an issued one may
+ * be prefixed with a client name: "name:<ROUTER_API_KEY>". The name is
+ * everything before the FIRST colon and the rest is compared to
+ * ROUTER_API_KEY. Splitting at the first colon is what lets ROUTER_API_KEY
+ * itself contain colons; the price is that a client name cannot. A key
+ * without a colon is compared as a whole and attributed to 'unknown', and so
+ * is one with an empty name.
+ *
+ * Issued keys are only checked when ROUTER_API_KEY is set, because the
+ * env var is what turns authentication on at all.
  */
 function requireRouterApiKey(req: Request, res: Response, next: () => void): void {
   if (!ROUTER_API_KEY) {
@@ -151,6 +168,15 @@ function requireRouterApiKey(req: Request, res: Response, next: () => void): voi
   }
   const presented = extractPresentedKey(req);
   if (presented) {
+    const issuedClientName = lookupIssuedApiKey(presented);
+    if (issuedClientName !== null) {
+      res.locals.clientName = issuedClientName;
+      next();
+      return;
+    }
+
+    // Temporary: this format is kept only until every client has been given an
+    // issued key, and will be removed then.
     const separatorIndex = presented.indexOf(':');
     const secret = separatorIndex === -1 ? presented : presented.slice(separatorIndex + 1);
     if (isValidRouterApiKey(secret)) {
@@ -343,7 +369,7 @@ if (ROUTER_API_KEY) {
     if (password === null || !isValidRouterApiKey(password)) {
       res
         .status(401)
-        .set('WWW-Authenticate', 'Basic realm="router stats"')
+        .set('WWW-Authenticate', 'Basic realm="router"')
         .type('text/plain')
         .send('Authentication required.');
       return;
@@ -375,6 +401,135 @@ if (ROUTER_API_KEY) {
       .type('html')
       .send(renderStatsPage(usage, filters, now, clientNames));
   });
+
+  // The page that issues and revokes API keys. It is registered under the
+  // same condition and for the same reasons as /stats: with no key there is
+  // no password to check against, and the request cannot carry the key that
+  // requireRouterApiKey expects, so the route sits before it and answers
+  // 404 when ROUTER_API_KEY is unset.
+  const setAdminPageHeaders: RequestHandler = (_req, res, next) => {
+    // The page carries client names and, right after a key is issued, the
+    // plain key; neither may be kept in a browser or proxy cache.
+    res.set('Cache-Control', 'no-store');
+    // The Revoke buttons are one click on a page behind the login, so a
+    // page of another site could show the admin page in a frame, hide it
+    // under its own content and have the click land on a button. The page
+    // may not be shown in any frame at all.
+    res.set('Content-Security-Policy', "frame-ancestors 'none'");
+    next();
+  };
+
+  const requireAdminPassword: RequestHandler = (req, res, next) => {
+    const password = extractBasicAuthPassword(req.headers['authorization']);
+    if (password === null || !isValidRouterApiKey(password)) {
+      res
+        .status(401)
+        .set('WWW-Authenticate', 'Basic realm="router"')
+        .type('text/plain')
+        .send('Authentication required.');
+      return;
+    }
+    next();
+  };
+
+  // Every form on the admin page carries a token in a hidden field, and a
+  // POST without it is refused. A browser attaches the Basic credentials it
+  // has saved for the router to every request to it, including one that a
+  // form on another site has sent the browser to, which is how a page
+  // elsewhere could issue or revoke keys through a visitor who is logged in
+  // here. The password check alone cannot tell such a request from a real
+  // one. The token is in the admin page, which a page of another site cannot
+  // read under the browser's same-origin rule, so only a form of the admin
+  // page itself can send it. A client that is not a browser fetches the page
+  // for the token first and sends it like a browser does.
+  //
+  // The Origin header is not compared against the Host header instead:
+  // nginx passes requests to an upstream under the upstream's name by
+  // default, so the router would see the proxy's name as Host while the
+  // browser names the public address in Origin, and every POST from a
+  // browser would be refused.
+  //
+  // The token is derived from ROUTER_API_KEY rather than kept in a file or
+  // in memory, so that every instance of the router with the same key accepts
+  // the same forms and nothing has to be stored or rotated.
+  const adminFormToken = crypto
+    .createHmac('sha256', ROUTER_API_KEY)
+    .update('admin-form')
+    .digest('hex');
+  const requireFormToken: RequestHandler = (req, res, next) => {
+    const presented: unknown = req.body[ADMIN_FORM_TOKEN_FIELD];
+    if (typeof presented !== 'string' || !matchesInConstantTime(presented, adminFormToken)) {
+      res
+        .status(403)
+        .type('text/plain')
+        .send('The form was not sent from the admin page and was refused.');
+      return;
+    }
+    next();
+  };
+
+  const adminRequestHandlers: RequestHandler[] = [setAdminPageHeaders, requireAdminPassword];
+
+  // The body parsers of the router read JSON; the admin forms send
+  // application/x-www-form-urlencoded, which is parsed here and only here.
+  const parseAdminForm = express.urlencoded({ extended: false });
+
+  app.get('/admin', ...adminRequestHandlers, (_req: Request, res: Response) => {
+    // list() is oldest first, so the order is flipped for the page.
+    res.type('html').send(renderAdminPage(listIssuedApiKeys().reverse(), null, adminFormToken));
+  });
+
+  app.post(
+    '/admin/keys',
+    ...adminRequestHandlers,
+    parseAdminForm,
+    requireFormToken,
+    (req, res, next) => {
+      // A field sent twice is parsed as an array rather than a string, and
+      // a body without the field has no value. Express types the parsed
+      // body as any, so the check is on the value itself.
+      const clientName: unknown = req.body['client-name'];
+      // The empty name is refused here rather than by create, whose error
+      // would otherwise reach Express as an unhandled rejection, since
+      // Express 4 does not pass a rejected handler promise to its error
+      // handler.
+      if (typeof clientName !== 'string' || clientName.trim() === '') {
+        res.status(400).type('text/plain').send('The client name cannot be empty.');
+        return;
+      }
+      // The page is rendered with the new key rather than answering with a
+      // redirect to /admin: the key exists only in this response, and a page
+      // reached by a redirect could not show it.
+      //
+      // A failed write of the key file is handed to Express with next, which
+      // answers 500. Express 4 does not do that for a rejected handler promise,
+      // which would instead end the process and take the proxy down with it.
+      return createApiKey(clientName)
+        .then((newKey) => {
+          res
+            .status(201)
+            .type('html')
+            .send(renderAdminPage(listIssuedApiKeys().reverse(), newKey, adminFormToken));
+        })
+        .catch(next);
+    }
+  );
+
+  app.post(
+    '/admin/keys/:id/revoke',
+    ...adminRequestHandlers,
+    parseAdminForm,
+    requireFormToken,
+    (req, res, next) => {
+      return revokeApiKey(req.params.id)
+        .then(() => {
+          // 303 has the browser follow the redirect with a GET, so that reloading
+          // the page it lands on does not submit the revocation again.
+          res.redirect(303, '/admin');
+        })
+        .catch(next);
+    }
+  );
 }
 
 app.use(requireRouterApiKey);
@@ -886,6 +1041,9 @@ async function startRouter() {
       logger.startup('🔐 Authenticated proxy mode: ENABLED (ROUTER_API_KEY is set)');
       logger.startup(
         `📊 Usage per client: http://localhost:${PORT}/stats (HTTP Basic auth, password = ROUTER_API_KEY)`
+      );
+      logger.startup(
+        `🔑 Issue and revoke client keys: http://localhost:${PORT}/admin (HTTP Basic auth, password = ROUTER_API_KEY)`
       );
       logger.startup('🔑 Bearer token passthrough: DISABLED - all requests use router OAuth');
     } else if (endpointConfig.allowBearerPassthrough) {

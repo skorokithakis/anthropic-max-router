@@ -365,13 +365,15 @@ This is useful when you expose the router on a network and want to prevent unaut
 ROUTER_API_KEY=my-secret-key npm run router
 ```
 
-When set, every request (except `/health`, and `/stats`, which has its own login described below) must include the key via either:
+When set, every request (except `/health`, and `/stats` and `/admin`, which have their own login described below) must include the key via either:
 - `Authorization: Bearer my-secret-key`
 - `x-api-key: my-secret-key`
 
 Requests without a valid key receive a `401 Unauthorized` response.
 
-**Client names (`name:key`):** A client can prefix the key with a name of its choice, for example `alice:my-secret-key`, sent the same way (`x-api-key: alice:my-secret-key` or `Authorization: Bearer alice:my-secret-key`). The router splits the presented key at the *first* colon: everything before it is the client name, everything after it is checked against `ROUTER_API_KEY`. The usage of each request is then recorded under that name (see `/stats` below). A key sent without a name, or with an empty name, is recorded under `unknown`.
+**Issued keys (recommended):** Give each client its own key, issued on the admin page (`/admin`, described below). A client sends its key the same way, for example `x-api-key: 3fZ9...` or `Authorization: Bearer 3fZ9...`, and its usage is recorded under the client name the key was issued for. A key can be revoked on the same page, which stops it at once. Issued keys are stored in `.router-keys.json` next to `.router-stats.json`, as a hash of each key with its client name; the key itself is shown once, when it is issued, and cannot be shown again.
+
+**Client names (`name:key`, legacy):** This format will be removed once every client has an issued key; prefer issuing keys as described above. A client can prefix the key with a name of its choice, for example `alice:my-secret-key`, sent the same way (`x-api-key: alice:my-secret-key` or `Authorization: Bearer alice:my-secret-key`). The router splits the presented key at the *first* colon: everything before it is the client name, everything after it is checked against `ROUTER_API_KEY`. The usage of each request is then recorded under that name (see `/stats` below). A key sent without a name, or with an empty name, is recorded under `unknown`.
 
 Two consequences of splitting at the first colon:
 
@@ -386,13 +388,17 @@ Each request is recorded under the client name and the model that the upstream r
 
 The browser asks for a username and password: the username is ignored, the password is `ROUTER_API_KEY` exactly as configured, without a client-name prefix. A missing or wrong password gets `401 Unauthorized`. When `ROUTER_API_KEY` is unset, `/stats` returns `404` and all usage is recorded under `unknown`.
 
+**Admin page (`/admin`):** In authenticated proxy mode, open `http://localhost:3000/admin` in a browser to issue and revoke the keys given to clients. The page lists every issued key, newest first, with its client name, when it was issued and when it was last used (or `never`), all in UTC, and a form issues a new key for a client name you choose. The key is shown on the page once, right after it has been issued, and cannot be shown again, so copy it and hand it to the client; the Revoke button on a row deletes that key, and the client gets `401` from then on. The page works with JavaScript disabled. An empty client name gets `400`.
+
+The login is the same as for `/stats`: the username is ignored and the password is `ROUTER_API_KEY`. When `ROUTER_API_KEY` is unset, `/admin` returns `404`.
+
 **Interaction with bearer passthrough:** Bearer passthrough is automatically disabled in this mode. All Anthropic calls use the router's own OAuth token — the key is only used to authenticate the client to the router, not forwarded to Anthropic.
 
 **`/v1/models`:** This endpoint works in this mode. The router forwards the request to Anthropic with its own OAuth token, so there is nothing to pass through from the client.
 
 **`/health` is always unauthenticated** and can be used for liveness checks without a key.
 
-**Note on SDK examples below:** The examples later in this README use `api_key="not-used"` or omit the key entirely — this only works when `ROUTER_API_KEY` is unset. In authenticated proxy mode, you must pass the router key as the SDK's API key so it is sent via `Authorization: Bearer <ROUTER_API_KEY>` (or set the `x-api-key` header directly).
+**Note on SDK examples below:** The examples later in this README use `api_key="not-used"` or omit the key entirely — this only works when `ROUTER_API_KEY` is unset. In authenticated proxy mode, pass a key as the SDK's API key, an issued one or `ROUTER_API_KEY`, so that it is sent via `Authorization: Bearer <key>` (or set the `x-api-key` header directly).
 
 When `ROUTER_API_KEY` is unset, behavior is unchanged from the default.
 

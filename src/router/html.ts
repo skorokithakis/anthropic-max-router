@@ -1,4 +1,30 @@
 /**
+ * HTML building blocks shared by the pages the router serves, so that they
+ * look the same and are styled in one place.
+ */
+
+/**
+ * The stylesheet rules common to /stats and /admin. A page adds the rules of
+ * its own after these; for an element both style, the page's own rule wins,
+ * as it comes later.
+ */
+export const BASE_PAGE_STYLE = `body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; line-height: 1.4; }
+h1 { font-size: 1.5rem; }
+h2 { font-size: 1.1rem; margin: 2rem 0 0.5rem; }
+p { margin: 0.5rem 0; }
+form { display: flex; gap: 1rem; align-items: end; margin: 1rem 0 0.5rem; }
+label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
+input, select, button { font: inherit; padding: 0.25rem 0.5rem; border: 1px solid #888; border-radius: 3px; background: #fff; color: inherit; }
+button { cursor: pointer; }
+.note, .empty { color: #555; font-size: 0.9rem; }
+.table-scroll { overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 0.9rem; }
+th, td { padding: 0.35rem 0.7rem; text-align: right; border-bottom: 1px solid #e0e0e0; }
+thead th { border-bottom: 1px solid #bbb; vertical-align: bottom; }
+tbody th[scope='row'] { text-align: left; font-weight: 400; }
+tbody tr:hover { background: #f4f4f4; }`;
+
+/**
  * Text formatting for the HTML pages the router serves.
  */
 
