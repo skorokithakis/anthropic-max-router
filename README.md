@@ -263,6 +263,8 @@ npm run router -- -p 8080 --verbose        # Combine options
 
 **Subsequent runs:** Router starts immediately and auto-refreshes tokens.
 
+**Without the OAuth prompt:** set `CLAUDE_CODE_OAUTH_TOKEN` to the long-lived token printed by `claude setup-token`. The router sends that token to Anthropic on every request and does not read or refresh `.oauth-tokens.json`, so it starts without prompting and needs no token file. This is how to start the router with credentials in a non-interactive shell, such as an unattended container. See **Environment variables** below.
+
 ### Docker Deployment
 
 The production `Dockerfile` and `docker-compose.yml` build the router from local source.
@@ -283,11 +285,23 @@ docker compose run --rm -it main
 docker compose up -d
 ```
 
+**Instead of the interactive flow**, export `CLAUDE_CODE_OAUTH_TOKEN` before starting the service. The router then starts with no token file and no prompt:
+
+```bash
+export ROUTER_API_KEY='<your-router-key>'
+export CLAUDE_CODE_OAUTH_TOKEN='sk-ant-oat01-...'
+docker compose up -d --build
+```
+
+`docker-compose.yml` passes both variables through with no default. Leave `CLAUDE_CODE_OAUTH_TOKEN` unset to use the OAuth token in the `data` volume.
+
 To redo the OAuth flow later, without restarting the running service:
 
 ```bash
 docker compose exec -it main reauth
 ```
+
+This does not affect a deployment that runs with `CLAUDE_CODE_OAUTH_TOKEN`: that token takes precedence over the file `reauth` writes.
 
 Set `ROUTER_HOST_PORT` to change the published port:
 
@@ -382,7 +396,18 @@ When `ROUTER_API_KEY` is unset, behavior is unchanged from the default.
 **Environment variables:**
 - `ROUTER_PORT=8080` - Set port
 - `ROUTER_API_KEY=<key>` - Enable authenticated proxy mode (see above)
+- `CLAUDE_CODE_OAUTH_TOKEN='sk-ant-oat01-...'` - Use this long-lived OAuth token for all calls to Anthropic instead of the OAuth token in `.oauth-tokens.json`
 - `ANTHROPIC_DEFAULT_MODEL=claude-haiku-5-5` - Override model mapping for OpenAI requests
+
+**`CLAUDE_CODE_OAUTH_TOKEN`** takes the token printed by `claude setup-token` (it starts with `sk-ant-oat01-`). The variable has the same name Claude Code uses, so an environment that already runs Claude Code with it needs no extra setup. When it is set:
+
+- The variable replaces only the router's own credential: the router sends this token as the bearer token for every call it makes to Anthropic itself. It does not read `.oauth-tokens.json` and never refreshes, because this kind of token has no refresh token.
+- The router starts without the OAuth prompt and without validating a token file, so it can start in a non-interactive shell.
+- It is not a client credential. Requests that use bearer passthrough still send the client's own token, which keeps its usual precedence over the router's credentials.
+
+The token is valid for about one year and the router does not track its expiry. When it expires, Anthropic answers `401` to requests that use the router's credentials; see [Router Troubleshooting](#router-troubleshooting).
+
+To return to the OAuth flow, unset the variable, delete `.oauth-tokens.json` if it holds an expired token, and restart.
 
 ### Verbosity Examples
 
@@ -772,6 +797,9 @@ src/router/
 
 **Authentication fails**
 → Delete `.oauth-tokens.json` and restart. Router will re-authenticate.
+
+**A request returns `401` while `CLAUDE_CODE_OAUTH_TOKEN` is set**
+→ Check where the `401` comes from. One from Anthropic (`authentication_error` in the upstream response) means the request used the router's own credential and the token has expired (it lasts about one year) or was revoked. The router cannot refresh it and does not warn before it expires. Run `claude setup-token` again, set the new value, and restart the router. In Docker, export the new value in the shell where you run `docker compose up -d`. A `401` with `Invalid or missing API key.` comes from the router itself instead: it is the `ROUTER_API_KEY` check in authenticated proxy mode, so the client is not sending the right key, and `CLAUDE_CODE_OAUTH_TOKEN` plays no part.
 
 **Want to see what's happening?**
 → Use `npm run router -- --verbose`

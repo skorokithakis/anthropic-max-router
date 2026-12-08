@@ -3,7 +3,12 @@
 import express, { Request, Response } from 'express';
 import readline from 'readline';
 import crypto from 'crypto';
-import { getValidAccessToken, loadTokens, saveTokens } from '../token-manager.js';
+import {
+  getEnvAccessToken,
+  getValidAccessToken,
+  loadTokens,
+  saveTokens,
+} from '../token-manager.js';
 import { startOAuthFlow, exchangeCodeForTokens } from '../oauth.js';
 import { ensureRequiredSystemPrompt, mergeBetaHeader, stripUnknownFields } from './middleware.js';
 import { AnthropicRequest, AnthropicResponse, OpenAIChatCompletionRequest } from '../types.js';
@@ -734,47 +739,58 @@ async function startRouter() {
   logger.startup('                         ═══════ Router ═══════                     ');
   logger.startup('');
 
-  // Check if we have tokens
-  let tokens = await loadTokens();
-
-  if (!tokens && !endpointConfig.allowBearerPassthrough) {
-    // OAuth is required when bearer passthrough is disabled
-    logger.startup('No OAuth tokens found. Starting authentication...');
-    logger.startup('');
-
-    try {
-      const { code, verifier, state } = await startOAuthFlow(askQuestion);
-      logger.startup('✅ Authorization received');
-      logger.startup('🔄 Exchanging for tokens...\n');
-
-      const newTokens = await exchangeCodeForTokens(code, verifier, state);
-      await saveTokens(newTokens);
-      tokens = newTokens;
-
-      logger.startup('✅ Authentication successful!');
-      logger.startup('');
-    } catch (error) {
-      logger.error('❌ Authentication failed:', error instanceof Error ? error.message : error);
-      rl.close();
-      process.exit(1);
-    }
+  // The env token is checked before the token file, because the operator set
+  // it explicitly and it needs no interactive step: an unattended container
+  // can start with this set and no token file at all. The token file is not
+  // even read in that case.
+  if (getEnvAccessToken() !== undefined) {
+    logger.startup('✅ Using access token from CLAUDE_CODE_OAUTH_TOKEN (token file not used).');
   } else {
-    logger.startup('✅ OAuth tokens found.');
-  }
+    // Check if we have tokens
+    let tokens = await loadTokens();
 
-  // Validate/refresh token (skip if no tokens and passthrough is enabled)
-  if (tokens) {
-    try {
-      await getValidAccessToken();
-      logger.startup('✅ Token validated.');
-    } catch (error) {
-      logger.error('❌ Token validation failed:', error);
-      logger.info('Please delete .oauth-tokens.json and restart.');
-      rl.close();
-      process.exit(1);
+    if (tokens) {
+      logger.startup('✅ OAuth tokens found.');
+    } else if (!endpointConfig.allowBearerPassthrough) {
+      // OAuth is required when bearer passthrough is disabled
+      logger.startup('No OAuth tokens found. Starting authentication...');
+      logger.startup('');
+
+      try {
+        const { code, verifier, state } = await startOAuthFlow(askQuestion);
+        logger.startup('✅ Authorization received');
+        logger.startup('🔄 Exchanging for tokens...\n');
+
+        const newTokens = await exchangeCodeForTokens(code, verifier, state);
+        await saveTokens(newTokens);
+        tokens = newTokens;
+
+        logger.startup('✅ Authentication successful!');
+        logger.startup('');
+      } catch (error) {
+        logger.error('❌ Authentication failed:', error instanceof Error ? error.message : error);
+        rl.close();
+        process.exit(1);
+      }
+    } else {
+      logger.startup('⚠️  No OAuth tokens - bearer passthrough mode only');
     }
-  } else if (endpointConfig.allowBearerPassthrough) {
-    logger.startup('⚠️  No OAuth tokens - bearer passthrough mode only');
+
+    // Validate or refresh the file token, skipped when there is no token file
+    // (passthrough-only mode). The env token never reaches this point: it has
+    // no recorded expiry and cannot be refreshed, so only Anthropic's response
+    // shows whether it is still valid.
+    if (tokens) {
+      try {
+        await getValidAccessToken();
+        logger.startup('✅ Token validated.');
+      } catch (error) {
+        logger.error('❌ Token validation failed:', error);
+        logger.info('Please delete .oauth-tokens.json and restart.');
+        rl.close();
+        process.exit(1);
+      }
+    }
   }
 
   // Close readline interface since we don't need it anymore
