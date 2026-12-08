@@ -84,6 +84,11 @@ ${BASE_PAGE_STYLE}
 .new-key code { font-size: 1.1rem; user-select: all; overflow-wrap: anywhere; }
 /* The shared rule lays a form out as a flex box with a margin of its own, which suits the form at the top of the page; the Revoke button sits in a table cell, where it must take no more room than the button itself. */
 .revoke-form { display: inline; margin: 0; }
+table { width: 100%; }
+/* The shared rule right-aligns table headings for the number columns of /stats; here the first column holds names, so its heading follows the names. */
+thead th:first-child { text-align: left; }
+/* Browsers size a text input and a button differently even with the same font, padding and border, so the button stood taller than the input beside it. A fixed height makes them line up. */
+input, button { box-sizing: border-box; height: 2rem; }
 </style>
 </head>
 <body>
