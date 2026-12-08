@@ -1,9 +1,11 @@
 /**
  * The /admin page: the keys issued to clients, a form that issues a key and
- * a button that revokes one, all rendered on the server with no JavaScript,
- * so that it works from a browser's address bar with nothing but HTTP Basic
- * auth. It is styled like /stats; the rules the two pages share are in
- * BASE_PAGE_STYLE (html.ts).
+ * a button that revokes one, all rendered on the server, so that it works
+ * from a browser's address bar with nothing but HTTP Basic auth. The only
+ * JavaScript is a small inline script, put in the page when a key has just
+ * been issued, that copies the new key at a click on it or on its Copy
+ * button; the page is the same without it. It is styled like /stats; the
+ * rules the two pages share are in BASE_PAGE_STYLE (html.ts).
  */
 
 import { IssuedApiKey, NewApiKey } from './api-keys.js';
@@ -44,11 +46,78 @@ function renderHiddenToken(formToken: string): string {
   return `<input type="hidden" name="${ADMIN_FORM_TOKEN_FIELD}" value="${escapeHtml(formToken)}">`;
 }
 
+/**
+ * The script that copies the new key at a click on it or on its Copy button.
+ * It is the same text for every key: the key is read from the <code> element,
+ * so the secret is written into exactly one place on the page, the one place
+ * it is escaped for.
+ *
+ * navigator.clipboard.writeText is used when the browser has it, which is
+ * only in a secure context (HTTPS or localhost). The router can also be
+ * opened over plain HTTP from another machine of the network, where there is
+ * none, so there the key is selected and copied the older way, with execCommand, which
+ * every browser still supports for this.
+ */
+const NEW_KEY_SCRIPT = `<script>
+(() => {
+  const box = document.querySelector('.new-key');
+  const key = box.querySelector('code');
+  const button = box.querySelector('.copy');
+  const announcement = box.querySelector('.copy-status');
+  let announcementTimer;
+
+  function announce(buttonText, message) {
+    button.textContent = buttonText;
+    // A change of the text of a button is not reliably spoken, so the result is put into a live region. It is emptied when the button returns to Copy, as a region that already holds the text would not speak it again on the next copy.
+    announcement.textContent = message;
+    clearTimeout(announcementTimer);
+    announcementTimer = setTimeout(() => {
+      button.textContent = 'Copy';
+      announcement.textContent = '';
+    }, 2000);
+  }
+
+  function announceCopied() {
+    announce('Copied', 'Key copied to the clipboard.');
+  }
+
+  function copyBySelection() {
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(key);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    // The key is shown only once, so a false "Copied" could lose it: a refused copy says so, and leaves the key selected for a manual copy.
+    if (document.execCommand('copy')) {
+      announceCopied();
+    } else {
+      announce('Copy failed', 'The key was not copied. It is selected: copy it by hand.');
+    }
+  }
+
+  function copyKey() {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      // writeText is refused when the document is not in focus or the user has denied the clipboard, and the older way still works then.
+      navigator.clipboard.writeText(key.textContent).then(announceCopied, copyBySelection);
+      return;
+    }
+    copyBySelection();
+  }
+
+  // The button is hidden on the server and shown here, so that a browser without JavaScript shows no button that does nothing.
+  button.hidden = false;
+  button.addEventListener('click', copyKey);
+  key.addEventListener('click', copyKey);
+})();
+</script>`;
+
 function renderNewKey(newKey: NewApiKey): string {
   return `<div class="new-key">
 <p>Key issued for <strong>${escapeHtml(newKey.record.clientName)}</strong>. Copy it now: the router keeps only a hash of it, so it cannot be shown again.</p>
-<code>${escapeHtml(newKey.key)}</code>
-</div>`;
+<div class="new-key-value"><code>${escapeHtml(newKey.key)}</code><button type="button" class="copy" hidden>Copy</button></div>
+<span class="visually-hidden copy-status" aria-live="polite"></span>
+</div>
+${NEW_KEY_SCRIPT}`;
 }
 
 function renderKey(record: IssuedApiKey, formToken: string): string {
@@ -97,6 +166,11 @@ ${BASE_PAGE_STYLE}
 .new-key { margin: 1rem 0; padding: 0.75rem 1rem; border: 1px solid var(--rule-strong); border-radius: 4px; }
 /* The key is selected in full by a single click or tap, so that it is copied without a slip. It is broken anywhere, since it is one word with no space and must not widen the page on a narrow screen. */
 .new-key code { font-size: 1.1rem; user-select: all; overflow-wrap: anywhere; }
+/* The key and its Copy button share a row, which wraps when the two do not fit side by side, so that on a phone the button goes under the key instead of squeezing it. */
+.new-key-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+/* An outline button, like Revoke: the one filled button of the page, Issue key, is its primary action, and Copy is not. */
+button.copy { background: #fff; border-color: var(--control-border); color: var(--text); }
+button.copy:hover { background: var(--surface); border-color: var(--control-border); }
 /* The shared rule lays a form out as a flex box with a margin of its own, which suits the form at the top of the page; the Revoke button sits in a table cell, where it must take no more room than the button itself. */
 .revoke-form { display: inline; margin: 0; }
 table { width: 100%; }
