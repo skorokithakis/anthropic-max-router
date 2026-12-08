@@ -27,7 +27,11 @@ function upstreamJsonResponse(): Response {
 }
 
 function messageRequest(): Record<string, unknown> {
-  return { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: 'hello' }] };
+  return {
+    model: 'claude-sonnet-4-5',
+    max_tokens: 8,
+    messages: [{ role: 'user', content: 'hello' }],
+  };
 }
 
 function readKeyFile(): string {
@@ -152,14 +156,19 @@ describe('Admin page at /admin with ROUTER_API_KEY set', () => {
     assert.equal(response.headers['content-security-policy'], "frame-ancestors 'none'");
     assert.ok(!response.body.includes(hostileName));
     // The key used on /v1/messages has a last used time; the one issued since has never been
-    // used. The rows are in the order the keys were issued, newest first.
+    // used. The rows are in the order the keys were issued, newest first. Each time is shown
+    // as a UTC date, with the date and time in the tooltip.
+    const timestamp =
+      '<time datetime="[^"]+" title="[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} UTC">[0-9]{4}-[0-9]{2}-[0-9]{2}</time>';
     assert.match(
       response.body,
-      /<th scope="row">&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/th>\s*<td>[^<]+ UTC<\/td>\s*<td>never<\/td>/
+      new RegExp(
+        `<th scope="row">&lt;script&gt;alert\\(1\\)&lt;/script&gt;</th>\\s*<td>${timestamp}</td>\\s*<td>never</td>`
+      )
     );
     assert.match(
       response.body,
-      /<th scope="row">acme<\/th>\s*<td>[^<]+ UTC<\/td>\s*<td>[^<]+ UTC<\/td>/
+      new RegExp(`<th scope="row">acme</th>\\s*<td>${timestamp}</td>\\s*<td>${timestamp}</td>`)
     );
     // Neither key is on the page a second time.
     assert.ok(!response.body.includes(acmeKey));
@@ -178,12 +187,16 @@ describe('Admin page at /admin with ROUTER_API_KEY set', () => {
     assert.equal(revoked.status, 303);
     assert.equal(revoked.headers.location, '/admin');
 
-    const response = await router.post('/v1/messages', messageRequest(), { 'x-api-key': hostileKey });
+    const response = await router.post('/v1/messages', messageRequest(), {
+      'x-api-key': hostileKey,
+    });
 
     assert.equal(response.status, 401);
     // The key of the row below, which was not revoked, still works.
     router.queueResponse(upstreamJsonResponse());
-    const stillIssued = await router.post('/v1/messages', messageRequest(), { 'x-api-key': acmeKey });
+    const stillIssued = await router.post('/v1/messages', messageRequest(), {
+      'x-api-key': acmeKey,
+    });
     assert.equal(stillIssued.status, 200);
   });
 
@@ -207,7 +220,9 @@ describe('Admin page at /admin with ROUTER_API_KEY set', () => {
     rmSync(keyFile, { recursive: true });
     // The key whose revocation failed is still issued, and the key whose issuing failed is not.
     router.queueResponse(upstreamJsonResponse());
-    const stillIssued = await router.post('/v1/messages', messageRequest(), { 'x-api-key': acmeKey });
+    const stillIssued = await router.post('/v1/messages', messageRequest(), {
+      'x-api-key': acmeKey,
+    });
     assert.equal(stillIssued.status, 200);
     const page = await router.request('GET', '/admin', { headers: ADMIN_PASSWORD });
     assert.ok(!page.body.includes('half-made'));

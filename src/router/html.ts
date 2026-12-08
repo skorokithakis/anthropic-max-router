@@ -8,21 +8,35 @@
  * its own after these; for an element both style, the page's own rule wins,
  * as it comes later.
  */
-export const BASE_PAGE_STYLE = `body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; line-height: 1.4; }
-h1 { font-size: 1.5rem; }
-h2 { font-size: 1.1rem; margin: 2rem 0 0.5rem; }
-p { margin: 0.5rem 0; }
-form { display: flex; gap: 1rem; align-items: end; margin: 1rem 0 0.5rem; }
-label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
-input, select, button { font: inherit; padding: 0.25rem 0.5rem; border: 1px solid #888; border-radius: 3px; background: #fff; color: inherit; }
-button { cursor: pointer; }
-.note, .empty { color: #555; font-size: 0.9rem; }
+export const BASE_PAGE_STYLE = `:root { --text: #1a1a1a; --muted: #5c5c5c; --rule: #dcdcdc; --rule-strong: #a6a6a6; --surface: #f4f4f4; --control-border: #8c8c8c; --focus: #1a6fc4; --danger: #9b3a32; }
+/* The content is capped and centred so that a line of table figures or a chart does not stretch across a wide monitor; the cap matches the widest element of /stats, its charts. Padding, not a margin, keeps the text off the edge of a narrow screen, where the padding is halved below. */
+body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; line-height: 1.5; color: var(--text); background: #fff; margin: 0 auto; padding: 2rem 1.5rem; max-width: 60rem; }
+h1 { font-size: 1.5rem; font-weight: 600; margin: 0 0 0.5rem; }
+h2 { font-size: 1.125rem; font-weight: 600; margin: 2rem 0 0.75rem; }
+p { margin: 0 0 0.75rem; }
+/* Controls wrap rather than overflow the page on a narrow screen; below 30rem every label takes a whole row. */
+form { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: flex-end; margin: 1rem 0; }
+label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.9rem; color: var(--muted); }
+/* Controls are 16px and 2.5rem tall on every screen: Safari on iOS zooms into any field with a smaller font, and 2.5rem is a comfortable touch target. Box-sizing is border-box and the height fixed, since browsers otherwise size a text input, a select and a button differently even with the same font, padding and border, and they would not line up. */
+input, select, button { font: inherit; font-size: 1rem; box-sizing: border-box; height: 2.5rem; margin: 0; padding: 0 0.6rem; border: 1px solid var(--control-border); border-radius: 4px; background: #fff; color: var(--text); }
+/* The one filled button of a page or form is its primary action (Show, Issue key); everything else is an outline button. */
+button { cursor: pointer; padding: 0 1rem; font-weight: 500; background: var(--text); border-color: var(--text); color: #fff; }
+button:hover { background: #333; border-color: #333; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.note, .empty { color: var(--muted); font-size: 0.9rem; }
 .table-scroll { overflow-x: auto; max-width: 100%; }
 table { border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 0.9rem; }
-th, td { padding: 0.35rem 0.7rem; text-align: right; border-bottom: 1px solid #e0e0e0; }
-thead th { border-bottom: 1px solid #bbb; vertical-align: bottom; }
+th, td { padding: 0.5rem 0.75rem; text-align: right; border-bottom: 1px solid var(--rule); }
+/* A tinted heading row and a heavier rule under it separate the headings from the first row, which otherwise reads as one more line of figures. */
+thead th { font-weight: 600; background: var(--surface); border-bottom: 1px solid var(--rule-strong); vertical-align: bottom; }
 tbody th[scope='row'] { text-align: left; font-weight: 400; }
-tbody tr:hover { background: #f4f4f4; }`;
+tbody tr:hover { background: #f7f7f7; }
+@media (max-width: 30rem) {
+  body { padding: 1.25rem 1rem; }
+  label { flex: 1 1 100%; }
+  input, select { width: 100%; max-width: 100%; }
+  th, td { padding: 0.5rem 0.4rem; }
+}`;
 
 /**
  * Text formatting for the HTML pages the router serves.

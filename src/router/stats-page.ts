@@ -285,6 +285,16 @@ export function renderStatsPage(
   // Grouped by model with one client selected, every group is that client,
   // so the tooltips would repeat its name for every bar.
   const showOtherDimension = !(filters.group === 'model' && filters.client !== null);
+  // Each chart and its legend are wrapped together so that they can scroll
+  // sideways as one on a narrow screen (see .chart-scroll in the stylesheet).
+  const dailyChart = `<div class="chart-scroll" tabindex="0">
+${legend}
+${renderDailyChart(groups, days, noun, filters.tokens, showOtherDimension)}
+</div>`;
+  const tokenTypeKey = measure.splitByTokenType ? `${tokenTypeLegend()}\n` : '';
+  const groupChart = `<div class="chart-scroll" tabindex="0">
+${tokenTypeKey}${renderGroupChart(groups, filters.tokens, noun, showOtherDimension)}
+</div>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -301,11 +311,17 @@ ${BASE_PAGE_STYLE}
 .chart-tooltip[hidden] { display: none; }
 .chart-tooltip-value { text-align: right; font-variant-numeric: tabular-nums; }
 .chart-tooltip-line { grid-column: 1 / -1; }
+/* The shared rule right-aligns the table headings for the figure columns; the first column holds client or model names, so its heading follows the names. */
+thead th:first-child { text-align: left; }
 select { max-width: 16rem; white-space: nowrap; text-overflow: ellipsis; }
-.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; padding: 0; margin: 0; font-size: 0.9rem; }
+/* The Client select is capped above so that a long name cannot widen the form. On a narrow screen, where the shared rules give each label a whole row and the control the full width, that cap would leave the select narrower than the row: a page's rule comes after the shared ones, so the shared full-width rule loses to it. This restores the full width there. */
+@media (max-width: 30rem) { select { max-width: 100%; } }
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; padding: 0; margin: 0 0 0.5rem; font-size: 0.9rem; }
 .legend li { display: flex; align-items: center; gap: 0.4rem; }
-.legend .swatch { width: 0.8rem; height: 0.8rem; display: inline-block; }
-.chart { display: block; width: 100%; max-width: 60rem; height: auto; }
+.legend .swatch { width: 0.8rem; height: 0.8rem; display: inline-block; flex: none; }
+/* The chart is drawn in a box 960 units wide (see stats-charts.ts) and scales to the width of its container, but not below 40rem: at the width of a phone its 12-unit labels would be about 4 pixels high and its bars a few pixels wide. Below 40rem the wrapper scrolls sideways instead, so the page itself never does. */
+.chart-scroll { overflow-x: auto; max-width: 100%; }
+.chart { display: block; width: 100%; min-width: 40rem; max-width: 60rem; height: auto; }
 .chart text { font-size: 12px; fill: #444; }
 .chart .gridline { stroke: #e0e0e0; }
 .chart .axis { stroke: #888; }
@@ -319,19 +335,9 @@ select { max-width: 16rem; white-space: nowrap; text-overflow: ellipsis; }
 ${renderForm(filters, clientNames)}
 ${weightingNote}
 <h2>Usage per day</h2>
-${
-  emptyCharts
-    ? emptyMessage
-    : legend + '\n' + renderDailyChart(groups, days, noun, filters.tokens, showOtherDimension)
-}
+${emptyCharts ? emptyMessage : dailyChart}
 <h2>Usage per ${noun}</h2>
-${
-  emptyCharts
-    ? emptyMessage
-    : (measure.splitByTokenType ? tokenTypeLegend() : '') +
-      '\n' +
-      renderGroupChart(groups, filters.tokens, noun, showOtherDimension)
-}
+${emptyCharts ? emptyMessage : groupChart}
 <h2>Totals per ${noun}</h2>
 <div class="table-scroll" tabindex="0">
 ${renderTable(usage, filters)}
