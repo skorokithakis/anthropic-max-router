@@ -14,10 +14,10 @@ export type TokenField = Exclude<keyof DayCounters, 'requests'>;
  * same whatever kind it is and the measures are comparable. Older models
  * charge a cache read at a tenth of the input price rather than a twentieth,
  * and a cache write with a one-hour time to live costs twice the base input
- * price, where the five-minute write costs 1.25 times it. The router records
- * neither the model nor the cache time to live, so it cannot correct for
- * either, and a weighted total is an estimate of where the money goes rather
- * than an exact figure.
+ * price, where the five-minute write costs 1.25 times it. The weights are the
+ * same for every model, and the cache time to live is not recorded, so the
+ * router cannot correct for either, and a weighted total is an estimate of
+ * where the money goes rather than an exact figure.
  */
 export const WEIGHTS: Record<TokenField, number> = {
   input_tokens: 1,

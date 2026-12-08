@@ -1,6 +1,6 @@
 /**
- * Per-client token usage statistics. Counts are kept per client name and
- * per UTC day, in memory, and persisted to .router-stats.json after every
+ * Token usage statistics. Counts are kept per client name, per UTC day and
+ * per model, in memory, and persisted to .router-stats.json after every
  * recorded request.
  */
 
@@ -13,6 +13,13 @@ import type { Usage } from '../types.js';
 // Docker image.
 const STATS_FILE = '.router-stats.json';
 
+/**
+ * The model recorded for a request whose upstream response named none, and
+ * for every request recorded before models were recorded at all (see
+ * loadStats).
+ */
+export const UNKNOWN_MODEL = 'unknown';
+
 export interface DayCounters {
   requests: number;
   input_tokens: number;
@@ -21,8 +28,8 @@ export interface DayCounters {
   cache_read_input_tokens: number;
 }
 
-/** Client name -> UTC date (YYYY-MM-DD) -> counters. */
-export type Stats = Map<string, Map<string, DayCounters>>;
+/** Client name -> UTC date (YYYY-MM-DD) -> model name -> counters. */
+export type Stats = Map<string, Map<string, Map<string, DayCounters>>>;
 
 function emptyCounters(): DayCounters {
   return {
@@ -34,43 +41,56 @@ function emptyCounters(): DayCounters {
   };
 }
 
+function isDayCounters(value: object): value is DayCounters {
+  return typeof (value as Record<string, unknown>)['requests'] === 'number';
+}
+
 // Maps are used instead of plain objects because client names come from the
-// client's key. Assigning stats['__proto__'] on a plain object would set the
-// prototype instead of creating a property, silently dropping that client's
-// usage from the serialized file.
+// client's key and model names come from the upstream response. Assigning
+// stats['__proto__'] on a plain object would set the prototype instead of
+// creating a property, silently dropping that client's usage from the
+// serialized file.
 function loadStats(): Stats {
   if (!existsSync(STATS_FILE)) {
     return new Map();
   }
   const parsed = JSON.parse(readFileSync(STATS_FILE, 'utf-8')) as Record<
     string,
-    Record<string, DayCounters>
+    Record<string, Record<string, DayCounters> | DayCounters>
   >;
   const stats: Stats = new Map();
   for (const [clientName, days] of Object.entries(parsed)) {
-    stats.set(clientName, new Map(Object.entries(days)));
+    const clientDays = new Map<string, Map<string, DayCounters>>();
+    for (const [day, models] of Object.entries(days)) {
+      // Files written before models were recorded hold a day's counters
+      // directly under the day. They are kept under the unknown model, since
+      // nothing can recover which model served them, and the next write
+      // stores them in the current shape. A model map keyed "requests" does
+      // not exist: a model called "requests" would be nested one level
+      // deeper, so the typeof check tells the two shapes apart.
+      clientDays.set(
+        day,
+        isDayCounters(models) ? new Map([[UNKNOWN_MODEL, models]]) : new Map(Object.entries(models))
+      );
+    }
+    stats.set(clientName, clientDays);
   }
   return stats;
 }
 
 const stats: Stats = loadStats();
 
-/** The four time windows shown on the stats page, each as a total of daily counters. */
-export interface ClientUsage {
-  clientName: string;
-  today: DayCounters;
-  lastSevenDays: DayCounters;
-  lastThirtyDays: DayCounters;
-  allTime: DayCounters;
-}
+export type Grouping = 'client' | 'model';
 
-/** One client's recorded days, keyed by UTC date (YYYY-MM-DD). */
-export interface ClientDays {
-  clientName: string;
+/** One group of the selected dimension: its daily counters, summed over the other dimension. */
+export interface GroupDays {
+  /** The client name or the model name, depending on the grouping. */
+  name: string;
+  /** Counters per recorded UTC day in the selection. */
   days: Map<string, DayCounters>;
+  /** Sum of `days`. */
+  total: DayCounters;
 }
-
-const ONE_DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
 
 function addCounters(total: DayCounters, counters: DayCounters): void {
   total.requests += counters.requests;
@@ -80,87 +100,72 @@ function addCounters(total: DayCounters, counters: DayCounters): void {
   total.cache_read_input_tokens += counters.cache_read_input_tokens;
 }
 
-/**
- * Sums each client's daily counters into the windows shown on the stats page,
- * sorted by client name. Windows are counted in UTC days with today included,
- * so "last 7 days" is today plus the six days before it. Days later than
- * today, which only arise if the system clock was moved back after usage was
- * recorded, count towards all time only.
- *
- * `now` is passed in rather than read from the clock so that one page render
- * can use the same instant for everything it shows; a request that straddles
- * UTC midnight would otherwise label one range and count another.
- */
-export function getClientUsage(now: Date): ClientUsage[] {
-  const todayString = now.toISOString().slice(0, 10);
-  const lastSevenDaysStart = new Date(now.getTime() - 6 * ONE_DAY_IN_MILLISECONDS)
-    .toISOString()
-    .slice(0, 10);
-  const lastThirtyDaysStart = new Date(now.getTime() - 29 * ONE_DAY_IN_MILLISECONDS)
-    .toISOString()
-    .slice(0, 10);
-
-  const clientNames = [...stats.keys()].sort();
-  return clientNames.map((clientName) => {
-    const usage: ClientUsage = {
-      clientName,
-      today: emptyCounters(),
-      lastSevenDays: emptyCounters(),
-      lastThirtyDays: emptyCounters(),
-      allTime: emptyCounters(),
-    };
-    for (const [day, counters] of stats.get(clientName) as Map<string, DayCounters>) {
-      addCounters(usage.allTime, counters);
-      if (day > todayString) {
-        continue;
-      }
-      if (day === todayString) {
-        addCounters(usage.today, counters);
-      }
-      if (day >= lastSevenDaysStart) {
-        addCounters(usage.lastSevenDays, counters);
-      }
-      if (day >= lastThirtyDaysStart) {
-        addCounters(usage.lastThirtyDays, counters);
-      }
-    }
-    return usage;
-  });
+/** Every client name that has anything recorded, sorted. */
+export function getClientNames(): string[] {
+  return [...stats.keys()].sort();
 }
 
 /**
- * Returns each client's daily counters for the last given number of UTC days,
- * today included, sorted by client name. The charts on the stats page draw one
- * bar per day, so they need the days individually rather than summed into the
- * windows of getClientUsage. Days later than today are left out, as they are
- * there. Clients with nothing recorded in the range are left out, since the
- * charts have nothing to draw for them; the table still lists them. `now`
- * is passed in for the same reason as in getClientUsage.
+ * Sums the recorded counters of one selection into groups of one dimension:
+ * per client (all models together) or per model (all clients, or the one
+ * client named by `clientName`, which is null for all clients).
+ *
+ * A selection is the run of UTC days from `firstDay` to the UTC day of
+ * `now`, both included; a null `firstDay` selects all time. The upper bound
+ * applies to all time too: a day later than today only arises if the system
+ * clock was moved back after usage was recorded, and the page has nowhere
+ * to put such a day, as its daily chart ends today.
+ *
+ * Groups with nothing recorded in the selection are left out. `now` is
+ * passed in rather than read from the clock so that one page render can use
+ * the same instant for everything it shows; a request that straddles UTC
+ * midnight would otherwise label one range and count another.
  */
-export function getClientUsageInRange(days: number, now: Date): ClientDays[] {
+export function getUsageInSelection(
+  grouping: Grouping,
+  clientName: string | null,
+  firstDay: string | null,
+  now: Date
+): GroupDays[] {
   const todayString = now.toISOString().slice(0, 10);
-  const firstDay = new Date(now.getTime() - (days - 1) * ONE_DAY_IN_MILLISECONDS)
-    .toISOString()
-    .slice(0, 10);
+  const inSelection = (day: string): boolean =>
+    day <= todayString && (firstDay === null || day >= firstDay);
 
-  const activeClients: ClientDays[] = [];
-  for (const clientName of [...stats.keys()].sort()) {
-    const rangeDays = new Map<string, DayCounters>();
-    for (const [day, counters] of stats.get(clientName) as Map<string, DayCounters>) {
-      if (day >= firstDay && day <= todayString) {
-        rangeDays.set(day, counters);
+  const groups = new Map<string, GroupDays>();
+  const addDay = (name: string, day: string, counters: DayCounters): void => {
+    let group = groups.get(name);
+    if (!group) {
+      group = { name, days: new Map(), total: emptyCounters() };
+      groups.set(name, group);
+    }
+    const dayCounters = group.days.get(day) ?? emptyCounters();
+    addCounters(dayCounters, counters);
+    group.days.set(day, dayCounters);
+    addCounters(group.total, counters);
+  };
+
+  for (const [client, days] of stats) {
+    if (clientName !== null && client !== clientName) {
+      continue;
+    }
+    for (const [day, models] of days) {
+      if (!inSelection(day)) {
+        continue;
+      }
+      for (const [model, counters] of models) {
+        addDay(grouping === 'client' ? client : model, day, counters);
       }
     }
-    if (rangeDays.size > 0) {
-      activeClients.push({ clientName, days: rangeDays });
-    }
   }
-  return activeClients;
+  return [...groups.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
 async function saveStats(): Promise<void> {
   const serializable = Object.fromEntries(
-    [...stats].map(([clientName, days]) => [clientName, Object.fromEntries(days)])
+    [...stats].map(([clientName, days]) => [
+      clientName,
+      Object.fromEntries([...days].map(([day, models]) => [day, Object.fromEntries(models)])),
+    ])
   );
   // Write then rename, like saveTokens in token-manager.ts, so a reader never
   // sees a half-written file. A single temporary name is enough because all
@@ -176,21 +181,33 @@ async function saveStats(): Promise<void> {
 let pendingWrite: Promise<void> = Promise.resolve();
 
 /**
- * Adds one request's usage to the client's counters for today (UTC) and
- * persists the result. Resolves once the file has been written.
+ * Adds one request's usage to the client's counters for today (UTC) and the
+ * given model, and persists the result. Resolves once the file has been
+ * written.
+ *
+ * `model` is whatever the upstream response named, taken from decoded JSON
+ * and so not trusted to be a string: anything other than a non-empty string
+ * (a missing, null, empty or oddly typed model) is recorded as the unknown
+ * model, rather than becoming a key of the file.
  */
-export async function recordUsage(clientName: string, usage: Usage): Promise<void> {
+export async function recordUsage(clientName: string, model: unknown, usage: Usage): Promise<void> {
   const today = new Date().toISOString().slice(0, 10);
+  const modelName = typeof model === 'string' && model !== '' ? model : UNKNOWN_MODEL;
 
   let days = stats.get(clientName);
   if (!days) {
     days = new Map();
     stats.set(clientName, days);
   }
-  let counters = days.get(today);
+  let models = days.get(today);
+  if (!models) {
+    models = new Map();
+    days.set(today, models);
+  }
+  let counters = models.get(modelName);
   if (!counters) {
     counters = emptyCounters();
-    days.set(today, counters);
+    models.set(modelName, counters);
   }
 
   counters.requests += 1;

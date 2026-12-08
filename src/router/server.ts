@@ -24,8 +24,13 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { createStreamUsageReader, StreamUsage } from './usage.js';
-import { getClientUsage, getClientUsageInRange, recordUsage } from './stats.js';
-import { extractBasicAuthPassword, parseStatsFilters, renderStatsPage } from './stats-page.js';
+import { getClientNames, getUsageInSelection, recordUsage } from './stats.js';
+import {
+  extractBasicAuthPassword,
+  firstDayOfRange,
+  parseStatsFilters,
+  renderStatsPage,
+} from './stats-page.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -321,25 +326,32 @@ if (ROUTER_API_KEY) {
         .send('Authentication required.');
       return;
     }
-    const filters = parseStatsFilters(req.query.days, req.query.tokens);
+    const clientNames = getClientNames();
+    const filters = parseStatsFilters(req.query, clientNames);
     if (filters === null) {
       res
         .status(400)
         .type('text/plain')
-        .send('days must be 7, 30 or 90 and tokens must be all, uncached, cached or output.');
+        .send(
+          'range must be today, 7, 30, 90 or all; tokens must be all, uncached, cached or output; group must be client or model; client must be omitted, empty, or a recorded client name.'
+        );
       return;
     }
-    // One instant for the table windows, the chart data and the labels, so
+    // One instant for the selection, the chart data and the labels, so
     // that a request that straddles UTC midnight does not mix two days.
     const now = new Date();
+    const usage = getUsageInSelection(
+      filters.group,
+      filters.client,
+      firstDayOfRange(filters.range, now),
+      now
+    );
     // The page carries client names and is protected by a password, so it must
     // not be kept in a browser or proxy cache.
     res
       .set('Cache-Control', 'no-store')
       .type('html')
-      .send(
-        renderStatsPage(getClientUsage(now), getClientUsageInRange(filters.days, now), filters, now)
-      );
+      .send(renderStatsPage(usage, filters, now, clientNames));
   });
 }
 
@@ -440,7 +452,11 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
       // A stream that ended without a message_start (an upstream error sent as
       // an event) has no usage, so there is nothing to record.
       if (usageReader.streamUsage.usage) {
-        await recordUsage(res.locals.clientName, usageReader.streamUsage.usage);
+        await recordUsage(
+          res.locals.clientName,
+          usageReader.streamUsage.model,
+          usageReader.streamUsage.usage
+        );
       }
       // Logging for streaming responses
       logger.logRequest(requestId, timestamp, originalRequest, hadSystemPrompt, {
@@ -456,7 +472,7 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
       res.status(response.status).json(responseData);
       // Error responses carry no usage and are not counted as requests.
       if (responseData.usage) {
-        await recordUsage(res.locals.clientName, responseData.usage);
+        await recordUsage(res.locals.clientName, responseData.model, responseData.usage);
       }
     }
   } catch (error) {
@@ -588,7 +604,7 @@ const handleChatCompletionsRequest = async (req: Request, res: Response) => {
       // Translate Anthropic stream to OpenAI format. The translator reads the
       // Anthropic events anyway, so it fills in the usage instead of parsing
       // the stream a second time.
-      const streamUsage: StreamUsage = { usage: undefined };
+      const streamUsage: StreamUsage = { usage: undefined, model: undefined };
       for await (const chunk of translateAnthropicStreamToOpenAI(
         response.body as AsyncIterable<Uint8Array>,
         openaiRequest.model,
@@ -600,7 +616,7 @@ const handleChatCompletionsRequest = async (req: Request, res: Response) => {
 
       res.end();
       if (streamUsage.usage) {
-        await recordUsage(res.locals.clientName, streamUsage.usage);
+        await recordUsage(res.locals.clientName, streamUsage.model, streamUsage.usage);
       }
 
       // Log streaming response
@@ -645,7 +661,7 @@ const handleChatCompletionsRequest = async (req: Request, res: Response) => {
       );
 
       res.status(response.status).json(openaiResponse);
-      await recordUsage(res.locals.clientName, anthropicResponse.usage);
+      await recordUsage(res.locals.clientName, anthropicResponse.model, anthropicResponse.usage);
     }
   } catch (error) {
     // Log the error

@@ -1,82 +1,115 @@
 /**
- * The /stats page: a filter form, two charts and a table of per-client usage,
- * all rendered on the server. There is no JavaScript on the page on purpose,
- * so it works from a browser's address bar with nothing but HTTP Basic auth.
+ * The /stats page: a filter form, two charts and a table of usage grouped by
+ * client or by model, all rendered on the server. There is no JavaScript on
+ * the page on purpose, so it works from a browser's address bar with nothing
+ * but HTTP Basic auth.
  */
 
-import { ClientDays, ClientUsage, DayCounters } from './stats.js';
+import { DayCounters, GroupDays, Grouping } from './stats.js';
 import { escapeHtml, formatNumber } from './html.js';
 import { TOKEN_MEASURES, TokenMeasure } from './token-measures.js';
 import {
-  clientSwatch,
   formatDay,
   groupSmallestAsOther,
-  rankClients,
-  renderClientChart,
+  groupSwatch,
+  rankGroups,
   renderDailyChart,
+  renderGroupChart,
   renderLegend,
   tokenTypeLegend,
 } from './stats-charts.js';
 
-export const DAY_RANGES = [7, 30, 90] as const;
+const ONE_DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
+
+/** The offered ranges, as they are named in the query string. A number is that many UTC days, today included. */
+export const DAY_RANGES = ['today', 7, 30, 90, 'all'] as const;
 export type DayRange = (typeof DAY_RANGES)[number];
+
+const RANGE_LABELS: Record<DayRange, string> = {
+  today: 'Today',
+  7: 'Last 7 days',
+  30: 'Last 30 days',
+  90: 'Last 90 days',
+  all: 'All time',
+};
+
+/**
+ * The first UTC day of a range, today included, or null for all time. `now`
+ * is passed in rather than read from the clock so that one page render can
+ * use the same instant for everything it shows; a request that straddles UTC
+ * midnight would otherwise label one range and count another.
+ */
+export function firstDayOfRange(range: DayRange, now: Date): string | null {
+  if (range === 'all') {
+    return null;
+  }
+  const days = range === 'today' ? 1 : range;
+  return new Date(now.getTime() - (days - 1) * ONE_DAY_IN_MILLISECONDS).toISOString().slice(0, 10);
+}
 
 export const TOKEN_MEASURES_ORDER: TokenMeasure[] = ['all', 'uncached', 'cached', 'output'];
 
+/**
+ * The form value of "every client". Client names are the values of all the
+ * other options of the Client dropdown, so this one must be a string that is
+ * never a client name. The empty string is one: the key middleware records
+ * an empty client name as "unknown", so no stats are ever stored under "".
+ */
+export const ALL_CLIENTS = '';
+
 export interface StatsFilters {
-  days: DayRange;
+  range: DayRange;
   tokens: TokenMeasure;
+  group: Grouping;
+  /** A recorded client name, or null for every client. */
+  client: string | null;
 }
 
-const DEFAULT_FILTERS: StatsFilters = { days: 30, tokens: 'all' };
+const DEFAULT_FILTERS: StatsFilters = { range: 30, tokens: 'all', group: 'client', client: null };
 
 /**
- * Reads the two filter values from the query string of a GET form. A value
+ * Reads the four filter values from the query string of a GET form. A value
  * that is absent takes its default, which is what a visit to the bare /stats
  * sends. A value that is present but is not one of the offered options makes
  * the whole result null, so that the route can answer 400 instead of quietly
- * showing a range the visitor did not ask for. Express parses repeated or
+ * showing something the visitor did not ask for. Express parses repeated or
  * bracketed parameters into arrays and objects, so anything that is not a
- * string is rejected the same way.
+ * string is rejected the same way. `clientNames` are the recorded client
+ * names; a client parameter that is not one of them is rejected, since a page
+ * filtered to an unknown client would show nothing and look like an outage.
  */
-export function parseStatsFilters(days: unknown, tokens: unknown): StatsFilters | null {
-  const isTokenMeasure = (value: unknown): value is TokenMeasure =>
-    typeof value === 'string' && TOKEN_MEASURES_ORDER.some((measure) => measure === value);
-
-  let dayRange: DayRange = DEFAULT_FILTERS.days;
-  if (days !== undefined) {
-    if (typeof days !== 'string') {
-      return null;
-    }
-    const match = DAY_RANGES.find((range) => String(range) === days);
-    if (match === undefined) {
-      return null;
-    }
-    dayRange = match;
+export function parseStatsFilters(
+  query: Record<string, unknown>,
+  clientNames: readonly string[]
+): StatsFilters | null {
+  if (Object.values(query).some((value) => typeof value !== 'string')) {
+    return null;
   }
-  if (tokens !== undefined && !isTokenMeasure(tokens)) {
+  const value = query as Record<string, string | undefined>;
+
+  const range = value.range === undefined ? DEFAULT_FILTERS.range : value.range;
+  if (!DAY_RANGES.some((offered) => String(offered) === String(range))) {
+    return null;
+  }
+  const tokens = value.tokens ?? DEFAULT_FILTERS.tokens;
+  if (!TOKEN_MEASURES_ORDER.includes(tokens as TokenMeasure)) {
+    return null;
+  }
+  const group = value.group ?? DEFAULT_FILTERS.group;
+  if (group !== 'client' && group !== 'model') {
+    return null;
+  }
+  const client = value.client ?? ALL_CLIENTS;
+  if (client !== ALL_CLIENTS && !clientNames.includes(client)) {
     return null;
   }
   return {
-    days: dayRange,
-    tokens: tokens === undefined ? DEFAULT_FILTERS.tokens : tokens,
+    range: range as DayRange,
+    tokens: tokens as TokenMeasure,
+    group,
+    client: client === ALL_CLIENTS ? null : client,
   };
 }
-
-const METRICS: { label: string; field: keyof DayCounters }[] = [
-  { label: 'Requests', field: 'requests' },
-  { label: 'Input', field: 'input_tokens' },
-  { label: 'Output', field: 'output_tokens' },
-  { label: 'Cache write', field: 'cache_creation_input_tokens' },
-  { label: 'Cache read', field: 'cache_read_input_tokens' },
-];
-
-const WINDOWS: { label: string; field: keyof Omit<ClientUsage, 'clientName'> }[] = [
-  { label: 'Today', field: 'today' },
-  { label: 'Last 7 days', field: 'lastSevenDays' },
-  { label: 'Last 30 days', field: 'lastThirtyDays' },
-  { label: 'All time', field: 'allTime' },
-];
 
 /**
  * Returns the password from an HTTP Basic Authorization header, or null when
@@ -102,23 +135,25 @@ function renderFilterSelect(
   options: { value: string; label: string }[],
   selected: string
 ): string {
+  // The value is escaped as well as the label, because the Client dropdown
+  // puts client names, which are chosen by whoever holds the client key, in
+  // both.
   const optionTags = options
     .map(
       (option) =>
-        `<option value="${option.value}"${option.value === selected ? ' selected' : ''}>${escapeHtml(option.label)}</option>`
+        `<option value="${escapeHtml(option.value)}"${option.value === selected ? ' selected' : ''}>${escapeHtml(option.label)}</option>`
     )
     .join('');
-  return `<label for="${name}">${label}</label>
-<select id="${name}" name="${name}">${optionTags}</select>`;
+  return `<label>${label}<select id="${name}" name="${name}">${optionTags}</select></label>`;
 }
 
-function renderForm(filters: StatsFilters): string {
+function renderForm(filters: StatsFilters, clientNames: string[]): string {
   return `<form method="get" action="/stats">
 ${renderFilterSelect(
-  'days',
-  'Days',
-  DAY_RANGES.map((range) => ({ value: String(range), label: `${range} days` })),
-  String(filters.days)
+  'range',
+  'Range',
+  DAY_RANGES.map((range) => ({ value: String(range), label: RANGE_LABELS[range] })),
+  String(filters.range)
 )}
 ${renderFilterSelect(
   'tokens',
@@ -126,88 +161,130 @@ ${renderFilterSelect(
   TOKEN_MEASURES_ORDER.map((measure) => ({ value: measure, label: TOKEN_MEASURES[measure].label })),
   filters.tokens
 )}
+${renderFilterSelect(
+  'group',
+  'Group by',
+  [
+    { value: 'client', label: 'Client' },
+    { value: 'model', label: 'Model' },
+  ],
+  filters.group
+)}
+${renderFilterSelect(
+  'client',
+  'Client',
+  [
+    { value: ALL_CLIENTS, label: 'All clients' },
+    ...clientNames.map((clientName) => ({ value: clientName, label: clientName })),
+  ],
+  filters.client ?? ALL_CLIENTS
+)}
 <button type="submit">Show</button>
 </form>`;
 }
 
-function renderHeader(): string {
-  const windowHeaders = WINDOWS.map(
-    (window) => `<th colspan="${METRICS.length}" scope="colgroup">${window.label}</th>`
-  );
-  const metricHeaders = WINDOWS.map(() =>
-    METRICS.map((metric) => `<th scope="col">${metric.label}</th>`).join('')
-  ).join('');
-  return `
-    <tr>
-      <th rowspan="2" scope="col">Client</th>
-      ${windowHeaders.join('\n      ')}
-    </tr>
-    <tr>${metricHeaders}</tr>`;
-}
+const METRICS: { label: string; field: keyof DayCounters }[] = [
+  { label: 'Requests', field: 'requests' },
+  { label: 'Input', field: 'input_tokens' },
+  { label: 'Output', field: 'output_tokens' },
+  { label: 'Cache write', field: 'cache_creation_input_tokens' },
+  { label: 'Cache read', field: 'cache_read_input_tokens' },
+];
 
-function renderRow(usage: ClientUsage): string {
-  const cells = WINDOWS.map((window) =>
-    METRICS.map((metric) => `<td>${formatNumber(usage[window.field][metric.field])}</td>`).join('')
-  ).join('');
+function renderRow(group: GroupDays): string {
+  const cells = METRICS.map((metric) => `<td>${formatNumber(group.total[metric.field])}</td>`).join(
+    ''
+  );
   return `
     <tr>
-      <th scope="row">${escapeHtml(usage.clientName)}</th>
+      <th scope="row">${escapeHtml(group.name)}</th>
       ${cells}
     </tr>`;
 }
 
-function renderTable(clientUsage: ClientUsage[]): string {
+function renderTable(groups: GroupDays[], filters: StatsFilters): string {
   const rows =
-    clientUsage.length === 0
-      ? `<tr><td colspan="${1 + WINDOWS.length * METRICS.length}">No usage recorded yet.</td></tr>`
-      : clientUsage.map(renderRow).join('');
+    groups.length === 0
+      ? `<tr><td colspan="${1 + METRICS.length}">No usage in this range.</td></tr>`
+      : groups.map(renderRow).join('');
+  const header = METRICS.map((metric) => `<th scope="col">${metric.label}</th>`).join('');
   return `<table>
-<thead>${renderHeader()}</thead>
+<thead><tr><th scope="col">${filters.group === 'client' ? 'Client' : 'Model'}</th>${header}</tr></thead>
 <tbody>${rows}
 </tbody>
 </table>`;
 }
 
 /**
- * Renders the whole page for the given usage and filters. The day ranges are
- * printed because "last 7 days" is ambiguous on its own: the windows are UTC
- * days with today included, which may differ from the reader's local date.
- * `now` must be the same instant the usage was computed for.
+ * Renders the whole page for the usage of one selection and the filters that
+ * selected it. The first and last day are printed because "last 7 days" is
+ * ambiguous on its own: the ranges are UTC days with today included, which
+ * may differ from the reader's local date. `usage` must have been computed
+ * for the same instant as `now`.
  */
 export function renderStatsPage(
-  clientUsage: ClientUsage[],
-  rangeUsage: ClientDays[],
+  usage: GroupDays[],
   filters: StatsFilters,
-  now: Date
+  now: Date,
+  clientNames: string[]
 ): string {
   const today = now.toISOString().slice(0, 10);
   const ago = (days: number): string =>
-    new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const days = Array.from({ length: filters.days }, (_, index) => ago(filters.days - 1 - index));
+    new Date(now.getTime() - days * ONE_DAY_IN_MILLISECONDS).toISOString().slice(0, 10);
+
+  // All time starts at the first recorded day of the selection, so that the
+  // chart does not begin with months of empty bars; the fixed ranges are
+  // the same length whether or not anything was recorded.
+  const rangeDays = filters.range === 'today' ? 1 : (filters.range as number);
+  // Walked in one pass and compared one day at a time, rather than spread
+  // into Math.max: a long history has one argument per recorded day and
+  // group, and spreads fail once they exceed the engine's argument limit.
+  let earliestDay: string | null = null;
+  for (const group of usage) {
+    for (const day of group.days.keys()) {
+      if (earliestDay === null || day < earliestDay) {
+        earliestDay = day;
+      }
+    }
+  }
+  const hasRecordedDays = earliestDay !== null;
+  const firstDayAgo =
+    filters.range === 'all'
+      ? hasRecordedDays
+        ? Math.round(
+            (Date.parse(today) - Date.parse(earliestDay as string)) / ONE_DAY_IN_MILLISECONDS
+          )
+        : 0
+      : rangeDays - 1;
+  const days = Array.from({ length: firstDayAgo + 1 }, (_, index) => ago(firstDayAgo - index));
 
   const measure = TOKEN_MEASURES[filters.tokens];
-  const clients = groupSmallestAsOther(rankClients(rangeUsage, filters.tokens));
-  const clientLegend = renderLegend(
-    clients.map((client, index) => ({
-      label: client.clientName,
-      swatch: clientSwatch(client, index),
+  const groups = groupSmallestAsOther(rankGroups(usage, filters.tokens));
+  const legend = renderLegend(
+    groups.map((group, index) => ({
+      label: group.name,
+      swatch: groupSwatch(group, index),
     }))
   );
-  const emptyCharts = clients.length === 0;
+  const emptyCharts = groups.length === 0;
   const emptyMessage = '<p class="empty">No usage in this range.</p>';
 
-  const rangeLabel = `${formatDay(days[0], true)} to ${formatDay(today, true)}`;
+  const rangeLabel =
+    !hasRecordedDays && filters.range === 'all'
+      ? 'all recorded usage'
+      : `${formatDay(days[0], true)} to ${formatDay(today, true)}`;
   const weightingNote =
     filters.tokens === 'all'
       ? `<p class="note">Weighted tokens count input as 1, cache write as 1.25, cache read as 0.05 and output as 5, roughly in proportion to what each kind costs.</p>`
       : '';
+  const noun = filters.group;
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Router usage by client</title>
+<title>Router usage</title>
 <style>
 body { font-family: system-ui, sans-serif; margin: 2rem; color: #1a1a1a; line-height: 1.4; }
 h1 { font-size: 1.5rem; }
@@ -216,6 +293,8 @@ p { margin: 0.5rem 0; }
 form { display: flex; gap: 1rem; align-items: end; margin: 1rem 0 0.5rem; }
 label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
 select, button { font: inherit; padding: 0.25rem 0.5rem; border: 1px solid #888; border-radius: 3px; background: #fff; color: inherit; }
+/* A select is as wide as its longest option, and client names can be arbitrarily long, so the Client select is capped and cuts long names when closed. The full name is in the table and the chart tooltips. */
+select { max-width: 16rem; white-space: nowrap; text-overflow: ellipsis; }
 button { cursor: pointer; }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; padding: 0; margin: 0; font-size: 0.9rem; }
 .legend li { display: flex; align-items: center; gap: 0.4rem; }
@@ -225,39 +304,34 @@ button { cursor: pointer; }
 .chart .gridline { stroke: #e0e0e0; }
 .chart .axis { stroke: #888; }
 .chart .bar:hover { stroke: #1a1a1a; }
-.chart .client-label div { height: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; font-size: 12px; color: #444; }
+.chart .group-label div { height: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; font-size: 12px; color: #444; }
 .note, .empty { color: #555; font-size: 0.9rem; }
 .table-scroll { overflow-x: auto; max-width: 100%; }
 table { border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 0.9rem; }
 th, td { padding: 0.35rem 0.7rem; text-align: right; border-bottom: 1px solid #e0e0e0; }
 thead th { border-bottom: 1px solid #bbb; vertical-align: bottom; }
-thead th[colspan] { border-bottom: 1px solid #1a1a1a; }
 tbody th[scope='row'] { text-align: left; font-weight: 400; }
 tbody tr:hover { background: #f4f4f4; }
 </style>
 </head>
 <body>
-<h1>Router usage by client</h1>
+<h1>Router usage</h1>
 <p>Showing ${rangeLabel}, in UTC days.</p>
-${renderForm(filters)}
+${renderForm(filters, clientNames)}
 ${weightingNote}
 <h2>Usage per day</h2>
-${emptyCharts ? emptyMessage : clientLegend + '\n' + renderDailyChart(clients, days)}
-<h2>Usage per client</h2>
+${emptyCharts ? emptyMessage : legend + '\n' + renderDailyChart(groups, days, noun)}
+<h2>Usage per ${noun}</h2>
 ${
   emptyCharts
     ? emptyMessage
     : (measure.splitByTokenType ? tokenTypeLegend() : '') +
       '\n' +
-      renderClientChart(clients, filters.tokens)
+      renderGroupChart(groups, filters.tokens, noun)
 }
-<h2>Totals by client</h2>
-<p class="note">
-  Windows are UTC days with today included: last 7 days is ${ago(6)} to ${today},
-  last 30 days is ${ago(29)} to ${today}.
-</p>
+<h2>Totals per ${noun}</h2>
 <div class="table-scroll" tabindex="0">
-${renderTable(clientUsage)}
+${renderTable(usage, filters)}
 </div>
 </body>
 </html>

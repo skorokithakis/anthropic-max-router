@@ -11,10 +11,12 @@ import { logger } from './logger.js';
  * Usage collected so far from the events of one streamed Message. `usage`
  * stays undefined until a `message_start` event has been seen, so a stream
  * that never got that far (for example an immediate upstream error) is
- * reported as having no usage and is not recorded.
+ * reported as having no usage and is not recorded. `model` is the model the
+ * upstream named in that same event, and is undefined when `usage` is.
  */
 export interface StreamUsage {
   usage: Usage | undefined;
+  model: string | undefined;
 }
 
 /**
@@ -24,7 +26,7 @@ export interface StreamUsage {
  */
 interface StreamEvent {
   type?: string;
-  message?: { usage?: Usage };
+  message?: { usage?: Usage; model?: string };
   usage?: Usage;
 }
 
@@ -43,12 +45,14 @@ const OVERWRITABLE_USAGE_FIELDS = [
  * cache figures with final values that differ from `message_start` (for
  * example with server tools), so every field it reports as a number
  * overwrites the earlier value, while the fields it leaves out or sends as
- * null keep the `message_start` value.
+ * null keep the `message_start` value. The model is only ever named in
+ * `message_start`.
  */
 export function observeStreamEvent(streamUsage: StreamUsage, event: StreamEvent): void {
   if (event.type === 'message_start' && event.message?.usage) {
     const { input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens } =
       event.message.usage;
+    streamUsage.model = event.message.model;
     streamUsage.usage = {
       input_tokens,
       output_tokens,
@@ -78,7 +82,7 @@ export interface StreamUsageReader {
 export function createStreamUsageReader(): StreamUsageReader {
   const decoder = new TextDecoder();
   let buffer = '';
-  const streamUsage: StreamUsage = { usage: undefined };
+  const streamUsage: StreamUsage = { usage: undefined, model: undefined };
 
   return {
     streamUsage,
