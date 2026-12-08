@@ -1,11 +1,20 @@
 /**
- * The two charts of the stats page as inline SVG. The page has no JavaScript,
- * so everything is drawn here, including the tooltips (SVG <title> elements,
- * which browsers show on hover) and the legends.
+ * The two charts of the stats page as inline SVG. Everything is drawn here,
+ * including the text of the tooltips and the legends. Each bar carries its
+ * tooltip in an SVG <title>, which browsers show on hover without JavaScript;
+ * with JavaScript, the small script at the end of the page moves the text
+ * into a styled tooltip (see stats-page.ts).
  */
 
 import { escapeHtml, formatAbbreviated, formatNumber } from './html.js';
-import { GroupDays, Grouping } from './stats.js';
+import {
+  addCountersByKey,
+  DayCounters,
+  DaysByOtherDimension,
+  GroupDays,
+  Grouping,
+  sumCounters,
+} from './stats.js';
 import { TOKEN_MEASURES, measureCounters, TokenMeasure } from './token-measures.js';
 
 const CHART_WIDTH = 960;
@@ -52,6 +61,24 @@ const OTHER_GROUP_HATCH_PATTERN = `<defs><pattern id="other-hatch" width="6" hei
 const TOKEN_TYPE_COLOURS = ['#3b4252', '#727d8f', '#aab3bf', '#d5dbe2'];
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** The most entries of the other dimension that a tooltip names before "+N more". */
+const NAMED_MEMBER_LIMIT = 3;
+
+/**
+ * A client or model name as a tooltip may show it. The tooltip's text is
+ * split into lines on line breaks and into label and value on tabs, so a
+ * name that contained either would add rows or cells of its own; each of
+ * those characters becomes one space here. Only the tooltip text is changed:
+ * the stored name and every other place that shows it are left as they are.
+ */
+function tooltipName(name: string): string {
+  return name.replace(/[\t\r\n]/g, ' ');
+}
+
+/** Separates the label of a tooltip line from its value. The script on the page splits each line on it to line the values up; the native tooltip shows it as whitespace. */
+const LABEL_VALUE_SEPARATOR = '\t';
 
 /** Minimum space between two neighbouring day labels. */
 const LABEL_GAP = 8;
@@ -92,6 +119,13 @@ export interface RankedGroup {
   segmentTotals: number[];
   /** Total over the range, unrounded. */
   total: number;
+  /**
+   * Counters per recorded UTC day in the range, split by the entries of the
+   * other dimension, for the tooltips. The days of the "other" group are
+   * summed over its groups, so that one entry of the other dimension that
+   * several of them share is listed once.
+   */
+  days: DaysByOtherDimension;
 }
 
 export interface LegendEntry {
@@ -103,6 +137,12 @@ export interface LegendEntry {
 export function formatDay(day: string, includeYear = false): string {
   const monthAndDay = `${Number(day.slice(8, 10))} ${MONTHS[Number(day.slice(5, 7)) - 1]}`;
   return includeYear ? `${monthAndDay} ${day.slice(0, 4)}` : monthAndDay;
+}
+
+/** A UTC day with its weekday and year, as the tooltips spell it: "Wed 3 Dec 2026". */
+export function formatFullDay(day: string): string {
+  const weekday = WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()];
+  return `${weekday} ${formatDay(day, true)}`;
 }
 
 function sum(values: number[]): number {
@@ -120,8 +160,8 @@ export function rankGroups(groups: GroupDays[], measure: TokenMeasure): RankedGr
   const ranked = groups.map((group): RankedGroup => {
     const valuesByDay = new Map<string, number>();
     const segmentTotals = TOKEN_MEASURES[measure].segments.map(() => 0);
-    for (const [day, counters] of group.days) {
-      const segments = measureCounters(measure, counters);
+    for (const [day, byOtherDimension] of group.days) {
+      const segments = measureCounters(measure, sumCounters(byOtherDimension.values()));
       segments.forEach((value, index) => {
         segmentTotals[index] += value;
       });
@@ -133,6 +173,7 @@ export function rankGroups(groups: GroupDays[], measure: TokenMeasure): RankedGr
       valuesByDay,
       segmentTotals,
       total: sum(segmentTotals),
+      days: group.days,
     };
   });
   return ranked.sort((a, b) => b.total - a.total || (a.name < b.name ? -1 : 1));
@@ -158,6 +199,14 @@ export function groupSmallestAsOther(ranked: RankedGroup[]): RankedGroup[] {
   const segmentTotals = named[0].segmentTotals.map((_, index) =>
     sum(rest.map((group) => group.segmentTotals[index]))
   );
+  const days: DaysByOtherDimension = new Map();
+  for (const group of rest) {
+    for (const [day, byOtherDimension] of group.days) {
+      const merged = days.get(day) ?? new Map<string, DayCounters>();
+      addCountersByKey(merged, byOtherDimension);
+      days.set(day, merged);
+    }
+  }
   return [
     ...named,
     {
@@ -166,6 +215,7 @@ export function groupSmallestAsOther(ranked: RankedGroup[]): RankedGroup[] {
       valuesByDay,
       segmentTotals,
       total: sum(segmentTotals),
+      days,
     },
   ];
 }
@@ -237,6 +287,65 @@ function renderYAxis(
     .join('\n');
 }
 
+/**
+ * The entries of the other dimension that make up one bar, largest by the
+ * selected measure first, with abbreviated values: the three largest by name,
+ * then the count of the rest.
+ */
+function formatMembers(members: Map<string, DayCounters>, measure: TokenMeasure): string {
+  const ranked = [...members]
+    .map(([name, counters]) => ({ name, value: sum(measureCounters(measure, counters)) }))
+    .sort((a, b) => b.value - a.value || (a.name < b.name ? -1 : 1));
+  const named = ranked
+    .slice(0, NAMED_MEMBER_LIMIT)
+    .map((member) => `${tooltipName(member.name)} ${formatAbbreviated(member.value)}`);
+  const unnamed = ranked.length - named.length;
+  return unnamed === 0 ? named.join(', ') : `${named.join(', ')}, +${unnamed} more`;
+}
+
+/**
+ * The text of a bar's tooltip, one line per value. A line with a value holds
+ * the label and the value either side of LABEL_VALUE_SEPARATOR. `members` is
+ * null when the other dimension adds nothing: grouped by model with a client
+ * filter, every group is made of that one client. `value` is the bar's
+ * measure value and `shareOf` the total it is a share of: the day's or the
+ * range's.
+ */
+function tooltipText(options: {
+  heading: string;
+  counters: DayCounters;
+  measure: TokenMeasure;
+  value: number;
+  shareOf: number;
+  shareOfLabel: string;
+  members: Map<string, DayCounters> | null;
+  memberLabel: string;
+  /** A line to add at the end: the token type of a split segment. */
+  lastLine?: string;
+}): string {
+  const { counters, measure } = options;
+  const tab = LABEL_VALUE_SEPARATOR;
+  const measureValue = `${TOKEN_MEASURES[measure].shortLabel}${tab}${formatAbbreviated(options.value)} (${Math.round(
+    (options.value / options.shareOf) * 100
+  )}% of the ${options.shareOfLabel})`;
+  const lines = [
+    tooltipName(options.heading),
+    `Requests${tab}${formatNumber(counters.requests)}`,
+    measureValue,
+    `Input${tab}${formatNumber(counters.input_tokens)}`,
+    `Output${tab}${formatNumber(counters.output_tokens)}`,
+    `Cache write${tab}${formatNumber(counters.cache_creation_input_tokens)}`,
+    `Cache read${tab}${formatNumber(counters.cache_read_input_tokens)}`,
+  ];
+  if (options.members !== null) {
+    lines.push(`${options.memberLabel}: ${formatMembers(options.members, measure)}`);
+  }
+  if (options.lastLine !== undefined) {
+    lines.push(options.lastLine);
+  }
+  return lines.join('\n');
+}
+
 function renderBar(
   x: number,
   y: number,
@@ -256,8 +365,12 @@ function renderBar(
 export function renderDailyChart(
   groups: RankedGroup[],
   days: string[],
-  grouping: Grouping
+  grouping: Grouping,
+  measure: TokenMeasure,
+  /** Whether the tooltips list the other dimension; see tooltipText. */
+  showMembers: boolean
 ): string {
+  const memberLabel = grouping === 'client' ? 'Models' : 'Clients';
   // Labels carry the year when the shown days lie in more than one calendar
   // year, since "3 Mar" would not say which March otherwise.
   const includeYear = days[0].slice(0, 4) !== days[days.length - 1].slice(0, 4);
@@ -296,13 +409,24 @@ export function renderDailyChart(
           if (value === 0) {
             return '';
           }
+          // A value above zero means the day is recorded for the group.
+          const dayMembers = group.days.get(day) as Map<string, DayCounters>;
           return renderBar(
             x,
             y(bottom + value),
             barWidth,
             y(bottom) - y(bottom + value),
             groupFill(group, groupIndex),
-            `${formatDay(day)} · ${group.name}: ${formatNumber(value)} (day total ${formatNumber(dayTotals[dayIndex])})`
+            tooltipText({
+              heading: `${formatFullDay(day)} · ${group.name}`,
+              counters: sumCounters(dayMembers.values()),
+              measure,
+              value,
+              shareOf: dayTotals[dayIndex],
+              shareOfLabel: 'day',
+              members: showMembers ? dayMembers : null,
+              memberLabel,
+            })
           );
         })
         .join('\n');
@@ -358,8 +482,11 @@ ${dayLabels}
 export function renderGroupChart(
   groups: RankedGroup[],
   measure: TokenMeasure,
-  grouping: Grouping
+  grouping: Grouping,
+  /** Whether the tooltips list the other dimension; see tooltipText. */
+  showMembers: boolean
 ): string {
+  const rangeTotal = sum(groups.map((group) => group.total));
   const rowHeight = 30;
   const barHeight = 20;
   const labelWidth = 180;
@@ -369,9 +496,19 @@ export function renderGroupChart(
   const maximum = Math.max(1, ...groups.map((group) => group.total));
   const widthOf = (value: number): number => (plotWidth * value) / maximum;
   const split = TOKEN_MEASURES[measure].splitByTokenType;
+  const memberLabel = grouping === 'client' ? 'Models' : 'Clients';
 
   const rows = groups
     .map((group, index) => {
+      // The range total of each entry of the other dimension, summed over the
+      // days in which it was recorded.
+      const groupMembers = new Map<string, DayCounters>();
+      const groupTotal = sumCounters(
+        [...group.days.values()].map((byOtherDimension) => sumCounters(byOtherDimension.values()))
+      );
+      for (const byOtherDimension of group.days.values()) {
+        addCountersByKey(groupMembers, byOtherDimension);
+      }
       const rowTop = 8 + index * rowHeight;
       const barTop = rowTop + (rowHeight - barHeight) / 2;
       const label = `<foreignObject class="group-label" x="0" y="${rowTop}" width="${labelWidth - 12}" height="${rowHeight}"><div xmlns="http://www.w3.org/1999/xhtml" style="line-height: ${rowHeight}px">${escapeHtml(group.name)}</div></foreignObject>`;
@@ -385,16 +522,25 @@ export function renderGroupChart(
             return '';
           }
           const colour = split ? TOKEN_TYPE_COLOURS[partIndex] : groupFill(group, 0);
-          const detail = split
-            ? `${TOKEN_MEASURES.all.segments[partIndex].label}: ${formatNumber(part)} of `
-            : '';
           return renderBar(
             labelWidth + widthOf(start),
             barTop,
             widthOf(part),
             barHeight,
             colour,
-            `${group.name}: ${detail}${formatNumber(group.total)}`
+            tooltipText({
+              heading: group.name,
+              counters: groupTotal,
+              measure,
+              value: group.total,
+              shareOf: rangeTotal,
+              shareOfLabel: 'range',
+              members: showMembers ? groupMembers : null,
+              memberLabel: memberLabel,
+              lastLine: split
+                ? `${TOKEN_MEASURES.all.segments[partIndex].label}: ${formatNumber(part)} of ${formatNumber(group.total)}`
+                : undefined,
+            })
           );
         })
         .filter((bar) => bar !== '')

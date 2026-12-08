@@ -30,9 +30,14 @@ export function formatNumber(number: number): string {
 
 /**
  * A number shortened for axis labels and bar labels, where space is scarce
- * and the exact value is one hover or one table cell away. One decimal at
- * most, and none when it would be a trailing zero: 1200000 is 1.2M, 1000000
- * is 1M.
+ * and the value is one hover or one table cell away. One decimal at most,
+ * and none when it would be a trailing zero: 1200000 is 1.2M, 1000000 is 1M.
+ *
+ * A weighted value below one is the one case where rounding to a whole number
+ * loses everything: the smallest there is, one cache read token, weighs 0.05,
+ * which would show as 0. These keep up to two decimals instead, which is
+ * exact for them, since every weight (1, 1.25, 0.05, 5) is a multiple of
+ * 0.05.
  */
 export function formatAbbreviated(number: number): string {
   const units: [number, string][] = [
@@ -46,6 +51,9 @@ export function formatAbbreviated(number: number): string {
       const text = scaled.toFixed(1).replace(/\.0$/, '');
       return text + suffix;
     }
+  }
+  if (number > 0 && number < 1) {
+    return number.toFixed(2).replace(/\.?0+$/, '');
   }
   return String(Math.round(number));
 }

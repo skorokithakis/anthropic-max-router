@@ -1,8 +1,9 @@
 /**
  * The /stats page: a filter form, two charts and a table of usage grouped by
- * client or by model, all rendered on the server. There is no JavaScript on
- * the page on purpose, so it works from a browser's address bar with nothing
- * but HTTP Basic auth.
+ * client or by model, all rendered on the server, so that it works from a
+ * browser's address bar with nothing but HTTP Basic auth. The only JavaScript
+ * is one inline script that replaces the native tooltips of the chart bars
+ * with styled ones (see TOOLTIP_SCRIPT); without it the page still works.
  */
 
 import { DayCounters, GroupDays, Grouping } from './stats.js';
@@ -278,6 +279,9 @@ export function renderStatsPage(
       ? `<p class="note">Weighted tokens count input as 1, cache write as 1.25, cache read as 0.05 and output as 5, roughly in proportion to what each kind costs.</p>`
       : '';
   const noun = filters.group;
+  // Grouped by model with one client selected, every group is that client,
+  // so the tooltips would repeat its name for every bar.
+  const showOtherDimension = !(filters.group === 'model' && filters.client !== null);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -294,6 +298,12 @@ form { display: flex; gap: 1rem; align-items: end; margin: 1rem 0 0.5rem; }
 label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
 select, button { font: inherit; padding: 0.25rem 0.5rem; border: 1px solid #888; border-radius: 3px; background: #fff; color: inherit; }
 /* A select is as wide as its longest option, and client names can be arbitrarily long, so the Client select is capped and cuts long names when closed. The full name is in the table and the chart tooltips. */
+/* The chart tooltip is created by the script at the end of the page and positioned by it next to the cursor, in page coordinates of the viewport (position: fixed), so its offsets are the same numbers as the pointer events give. It is a two-column grid: labels on the left, values right-aligned with tabular numbers, and the lines with no value (the heading, the Models or Clients line) across both columns. Space padding could not line the values up in the page's proportional font. The label column is as wide as its widest label and the value column takes the rest, so that a long name wraps instead of widening the tooltip past its cap; the cap is the viewport less the script's margin, so the tooltip always fits whatever the window's width. It applies to the box with its padding and border (box-sizing: border-box), since it is the whole box that has to fit. overflow-wrap: anywhere also breaks a name with no space in it. */
+/* The [hidden] rule is needed because a display of its own overrides the browser's rule for the hidden attribute. */
+.chart-tooltip { position: fixed; z-index: 1; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 1.5rem; box-sizing: border-box; max-width: min(28rem, calc(100vw - 16px)); overflow-wrap: anywhere; padding: 0.5rem 0.7rem; border: 1px solid #bbb; border-radius: 3px; background: #fff; color: #1a1a1a; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); font-size: 0.9rem; line-height: 1.4; white-space: pre-wrap; pointer-events: none; }
+.chart-tooltip[hidden] { display: none; }
+.chart-tooltip-value { text-align: right; font-variant-numeric: tabular-nums; }
+.chart-tooltip-line { grid-column: 1 / -1; }
 select { max-width: 16rem; white-space: nowrap; text-overflow: ellipsis; }
 button { cursor: pointer; }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; padding: 0; margin: 0; font-size: 0.9rem; }
@@ -320,20 +330,122 @@ tbody tr:hover { background: #f4f4f4; }
 ${renderForm(filters, clientNames)}
 ${weightingNote}
 <h2>Usage per day</h2>
-${emptyCharts ? emptyMessage : legend + '\n' + renderDailyChart(groups, days, noun)}
+${
+  emptyCharts
+    ? emptyMessage
+    : legend + '\n' + renderDailyChart(groups, days, noun, filters.tokens, showOtherDimension)
+}
 <h2>Usage per ${noun}</h2>
 ${
   emptyCharts
     ? emptyMessage
     : (measure.splitByTokenType ? tokenTypeLegend() : '') +
       '\n' +
-      renderGroupChart(groups, filters.tokens, noun)
+      renderGroupChart(groups, filters.tokens, noun, showOtherDimension)
 }
 <h2>Totals per ${noun}</h2>
 <div class="table-scroll" tabindex="0">
 ${renderTable(usage, filters)}
 </div>
+<script>
+${TOOLTIP_SCRIPT}
+</script>
 </body>
 </html>
 `;
 }
+
+/**
+ * Replaces the native tooltip of each chart bar with one styled like the
+ * page. Every bar carries its tooltip text in an SVG <title>, which the
+ * browser shows on hover with no script at all, which is the fallback when
+ * JavaScript is off. Once the text has been read into a data attribute of the
+ * bar, the <title> is removed, so that the browser's tooltip does not show
+ * next to this one. The text is written on the server only once, in the
+ * <title>, not a second time in an attribute. The script is inline and in
+ * plain JavaScript, with no library or external file, because the page must
+ * work behind nothing but HTTP Basic auth and depends on no other asset.
+ *
+ * The text reaches the tooltip through textContent only, never through HTML:
+ * client names are chosen by whoever holds the client key and model names by
+ * the upstream, so a name is treated as hostile. Each line of the text that
+ * holds a tab is split into a label and a value, which the stylesheet lays
+ * out in the two columns; any other line goes across both.
+ *
+ * No template literals or "${" appear in the script, since it is written
+ * inside a template literal itself; for the same reason its string escapes
+ * are written double, so that the script the browser receives has "\n" and
+ * "\t" and not a newline and a tab inside its string literals.
+ */
+const TOOLTIP_SCRIPT = `(function () {
+  var tooltip = document.createElement('div');
+  tooltip.className = 'chart-tooltip';
+  tooltip.hidden = true;
+  document.body.appendChild(tooltip);
+
+  var GAP = 12;
+  var EDGE = 8;
+  var LABEL_VALUE_SEPARATOR = '\\t';
+
+  // Places the tooltip below and to the right of the pointer, or above and
+  // to the left when it would leave the viewport on that side. It is
+  // positioned in viewport coordinates, so no scroll offset is added. The
+  // width is measured with the tooltip at the left edge, since a fixed box
+  // is only as wide as the room it has from its left offset: measured where
+  // the last bar left it, it would come out too narrow near that edge, and
+  // the script would then place it past the right edge.
+  function move(event) {
+    tooltip.style.left = EDGE + 'px';
+    var box = tooltip.getBoundingClientRect();
+    var left = event.clientX + GAP;
+    var top = event.clientY + GAP;
+    if (left + box.width > window.innerWidth - EDGE) {
+      left = event.clientX - box.width - GAP;
+    }
+    if (top + box.height > window.innerHeight - EDGE) {
+      top = event.clientY - box.height - GAP;
+    }
+    tooltip.style.left = Math.max(EDGE, left) + 'px';
+    tooltip.style.top = Math.max(EDGE, top) + 'px';
+  }
+
+  function addCell(parent, className, text) {
+    var cell = document.createElement('span');
+    cell.className = className;
+    cell.textContent = text;
+    parent.appendChild(cell);
+  }
+
+  // Fills the tooltip with the lines of the bar's text. Setting textContent
+  // to the empty string first removes the cells of the bar shown before.
+  function show(text) {
+    tooltip.textContent = '';
+    var lines = text.split('\\n');
+    for (var index = 0; index < lines.length; index++) {
+      var parts = lines[index].split(LABEL_VALUE_SEPARATOR);
+      if (parts.length === 2) {
+        addCell(tooltip, 'chart-tooltip-label', parts[0]);
+        addCell(tooltip, 'chart-tooltip-value', parts[1]);
+      } else {
+        addCell(tooltip, 'chart-tooltip-line', lines[index]);
+      }
+    }
+  }
+
+  var bars = document.querySelectorAll('.chart .bar');
+  for (var index = 0; index < bars.length; index++) {
+    var bar = bars[index];
+    var title = bar.querySelector('title');
+    bar.setAttribute('data-tooltip', title.textContent);
+    title.parentNode.removeChild(title);
+    bar.addEventListener('pointerenter', function (event) {
+      show(this.getAttribute('data-tooltip'));
+      tooltip.hidden = false;
+      move(event);
+    });
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerleave', function () {
+      tooltip.hidden = true;
+    });
+  }
+})();`;

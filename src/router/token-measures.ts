@@ -36,6 +36,8 @@ export type TokenMeasure = 'all' | 'uncached' | 'cached' | 'output';
 
 export interface TokenMeasureDefinition {
   label: string;
+  /** A short name for the bar tooltips, where the full label of the dropdown is too long. */
+  shortLabel: string;
   segments: TokenSegment[];
   /**
    * Whether the per-client chart shows the segments of a bar separately. Only
@@ -48,6 +50,7 @@ export interface TokenMeasureDefinition {
 export const TOKEN_MEASURES: Record<TokenMeasure, TokenMeasureDefinition> = {
   all: {
     label: 'All, weighted by price',
+    shortLabel: 'Weighted tokens',
     splitByTokenType: true,
     segments: [
       { label: 'Input', weightedFields: [['input_tokens', WEIGHTS.input_tokens]] },
@@ -64,6 +67,7 @@ export const TOKEN_MEASURES: Record<TokenMeasure, TokenMeasureDefinition> = {
   },
   uncached: {
     label: 'Uncached input (input and cache write)',
+    shortLabel: 'Uncached input',
     splitByTokenType: false,
     // Anthropic reports the three input fields as disjoint counts, so a
     // token that was written to the cache this turn is not also counted as
@@ -80,11 +84,13 @@ export const TOKEN_MEASURES: Record<TokenMeasure, TokenMeasureDefinition> = {
   },
   cached: {
     label: 'Cache read',
+    shortLabel: 'Cached input',
     splitByTokenType: false,
     segments: [{ label: 'Cache read', weightedFields: [['cache_read_input_tokens', 1]] }],
   },
   output: {
     label: 'Output',
+    shortLabel: 'Output tokens',
     splitByTokenType: false,
     segments: [{ label: 'Output', weightedFields: [['output_tokens', 1]] }],
   },

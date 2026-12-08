@@ -41,6 +41,42 @@ function emptyCounters(): DayCounters {
   };
 }
 
+/**
+ * Adds each entry of `added` to the entry of `totals` with the same name,
+ * creating one where there is none yet. The charts use it to merge the days
+ * and the other dimension's entries of the smallest groups into "other".
+ */
+export function addCountersByKey(
+  totals: Map<string, DayCounters>,
+  added: Map<string, DayCounters>
+): void {
+  for (const [name, counters] of added) {
+    let total = totals.get(name);
+    if (!total) {
+      total = emptyCounters();
+      totals.set(name, total);
+    }
+    addCounters(total, counters);
+  }
+}
+
+/** Sum of an iterable of counters. */
+export function sumCounters(counters: Iterable<DayCounters>): DayCounters {
+  const total = emptyCounters();
+  for (const entry of counters) {
+    addCounters(total, entry);
+  }
+  return total;
+}
+
+function addCounters(total: DayCounters, counters: DayCounters): void {
+  total.requests += counters.requests;
+  total.input_tokens += counters.input_tokens;
+  total.output_tokens += counters.output_tokens;
+  total.cache_creation_input_tokens += counters.cache_creation_input_tokens;
+  total.cache_read_input_tokens += counters.cache_read_input_tokens;
+}
+
 function isDayCounters(value: object): value is DayCounters {
   return typeof (value as Record<string, unknown>)['requests'] === 'number';
 }
@@ -82,22 +118,25 @@ const stats: Stats = loadStats();
 
 export type Grouping = 'client' | 'model';
 
-/** One group of the selected dimension: its daily counters, summed over the other dimension. */
+/** Counters per recorded UTC day in the selection, split by the entries of the other dimension. */
+export type DaysByOtherDimension = Map<string, Map<string, DayCounters>>;
+
+/**
+ * One group of the selected dimension: its daily counters, split by the
+ * entries of the other dimension.
+ */
 export interface GroupDays {
   /** The client name or the model name, depending on the grouping. */
   name: string;
-  /** Counters per recorded UTC day in the selection. */
-  days: Map<string, DayCounters>;
-  /** Sum of `days`. */
+  /**
+   * Counters per recorded UTC day in the selection, split by the other
+   * dimension: by model when the group is a client, by client when the group
+   * is a model. The charts sum a day for the group's own totals and keep the
+   * split for the hover tooltips, which list the other dimension.
+   */
+  days: DaysByOtherDimension;
+  /** Sum of everything in `days`. */
   total: DayCounters;
-}
-
-function addCounters(total: DayCounters, counters: DayCounters): void {
-  total.requests += counters.requests;
-  total.input_tokens += counters.input_tokens;
-  total.output_tokens += counters.output_tokens;
-  total.cache_creation_input_tokens += counters.cache_creation_input_tokens;
-  total.cache_read_input_tokens += counters.cache_read_input_tokens;
 }
 
 /** Every client name that has anything recorded, sorted. */
@@ -132,16 +171,29 @@ export function getUsageInSelection(
     day <= todayString && (firstDay === null || day >= firstDay);
 
   const groups = new Map<string, GroupDays>();
-  const addDay = (name: string, day: string, counters: DayCounters): void => {
+  const addCountersTo = (
+    name: string,
+    day: string,
+    otherName: string,
+    counters: DayCounters
+  ): void => {
     let group = groups.get(name);
     if (!group) {
       group = { name, days: new Map(), total: emptyCounters() };
       groups.set(name, group);
     }
-    const dayCounters = group.days.get(day) ?? emptyCounters();
-    addCounters(dayCounters, counters);
-    group.days.set(day, dayCounters);
     addCounters(group.total, counters);
+    let byOtherDimension = group.days.get(day);
+    if (!byOtherDimension) {
+      byOtherDimension = new Map();
+      group.days.set(day, byOtherDimension);
+    }
+    let member = byOtherDimension.get(otherName);
+    if (!member) {
+      member = emptyCounters();
+      byOtherDimension.set(otherName, member);
+    }
+    addCounters(member, counters);
   };
 
   for (const [client, days] of stats) {
@@ -153,7 +205,8 @@ export function getUsageInSelection(
         continue;
       }
       for (const [model, counters] of models) {
-        addDay(grouping === 'client' ? client : model, day, counters);
+        const [name, otherName] = grouping === 'client' ? [client, model] : [model, client];
+        addCountersTo(name, day, otherName, counters);
       }
     }
   }
