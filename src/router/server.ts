@@ -20,7 +20,7 @@ import {
   translateAnthropicErrorToOpenAI,
   validateOpenAIRequest,
 } from './translator.js';
-import { readFileSync } from 'fs';
+import { readFileSync, realpathSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { createStreamUsageReader, StreamUsage } from './usage.js';
@@ -31,17 +31,39 @@ import {
   parseStatsFilters,
   renderStatsPage,
 } from './stats-page.js';
+import {
+  OPENCODE_REQUIRED_BETAS,
+  OPENCODE_UPSTREAM_QUERY,
+  OPENCODE_USER_AGENT,
+  rewriteOpenCodeRequest,
+  stripToolPrefixes,
+  stripToolPrefixesFromStream,
+} from './opencode-compat.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+
+/**
+ * Returns whether `entryPath`, the script the process was started with, is the file at
+ * `modulePath`. Both are resolved to their real paths first. The package's bin entries start
+ * dist/router/server.js through a symbolic link, and Node then reports the link path for the
+ * script and the real path for the module, so comparing the two as given would say that the
+ * router was not started, and it would exit without starting.
+ *
+ * A host that evaluates the module without a script, such as `node --input-type=module -e`,
+ * passes no entry script. There is nothing to compare then, so the module is not the entry
+ * point.
+ */
+export function isEntryPoint(entryPath: string | undefined, modulePath: string): boolean {
+  if (entryPath === undefined) {
+    return false;
+  }
+  return realpathSync(entryPath) === realpathSync(modulePath);
+}
+
 const packageJson = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf-8'));
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout,
-});
-
-function askQuestion(prompt: string): Promise<string> {
+function askQuestion(rl: readline.Interface, prompt: string): Promise<string> {
   return new Promise((resolve) => {
     rl.question(prompt, (answer) => {
       resolve(answer);
@@ -289,7 +311,7 @@ if (ROUTER_API_KEY) {
   endpointConfig.allowBearerPassthrough = false;
 }
 
-const app = express();
+export const app = express();
 
 // Anthropic API configuration
 const ANTHROPIC_API_URL = 'https://api.anthropic.com/v1/messages';
@@ -406,10 +428,17 @@ app.get('/v1/models', async (req: Request, res: Response) => {
   }
 });
 
+// Which set of rewrites a Messages API request receives. The default routes send the request to
+// Anthropic as they always did; the opencode route applies the OpenCode compatibility rewrites.
+// Nothing else depends on the route: authentication, the choice of token, logging and usage
+// statistics are the same for both.
+type MessagesRoute = 'default' | 'opencode';
+
 // Shared handler for /v1/messages endpoint
-const handleMessagesRequest = async (req: Request, res: Response) => {
+const createMessagesHandler = (route: MessagesRoute) => async (req: Request, res: Response) => {
   const requestId = Math.random().toString(36).substring(7);
   const timestamp = new Date().toISOString();
+  const isOpencodeRoute = route === 'opencode';
 
   try {
     // Get the request body and strip unknown fields (e.g., context_management from Agent SDK)
@@ -417,22 +446,35 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
 
     const hadSystemPrompt = !!(originalRequest.system && originalRequest.system.length > 0);
 
-    // Ensure the required system prompt is present
-    const modifiedRequest = ensureRequiredSystemPrompt(originalRequest);
+    // Ensure the required system prompt is present, or on the opencode route replace the system
+    // prompt with the blocks Claude Code sends. The shared middleware must not run on that route:
+    // it would see the billing header where it expects the Claude Code identity line and prepend
+    // that line in front of it.
+    const modifiedRequest = isOpencodeRoute
+      ? rewriteOpenCodeRequest(originalRequest)
+      : ensureRequiredSystemPrompt(originalRequest);
 
     const accessToken = await selectAccessToken(req, requestId);
 
     // Forward the request to Anthropic API
-    const response = await fetch(ANTHROPIC_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-        'anthropic-version': ANTHROPIC_VERSION,
-        'anthropic-beta': mergeBetaHeader(ANTHROPIC_BETA, req.headers['anthropic-beta']),
-      },
-      body: JSON.stringify(modifiedRequest),
-    });
+    const response = await fetch(
+      isOpencodeRoute ? `${ANTHROPIC_API_URL}${OPENCODE_UPSTREAM_QUERY}` : ANTHROPIC_API_URL,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          'anthropic-version': ANTHROPIC_VERSION,
+          // The opencode route does not send claude-code-20250219, so its required betas differ.
+          'anthropic-beta': mergeBetaHeader(
+            isOpencodeRoute ? OPENCODE_REQUIRED_BETAS : ANTHROPIC_BETA,
+            req.headers['anthropic-beta']
+          ),
+          ...(isOpencodeRoute ? { 'user-agent': OPENCODE_USER_AGENT } : {}),
+        },
+        body: JSON.stringify(modifiedRequest),
+      }
+    );
 
     // Forward the status code and response
     if (response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -442,9 +484,15 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
       res.status(response.status);
       // Pipe the Anthropic response stream directly to the client. The same
       // chunks are handed to the usage reader on the way through, so the
-      // client's bytes are untouched while the usage in them is recorded.
+      // client's bytes are untouched while the usage in them is recorded. On
+      // the opencode route the chunks pass through a transform first that gives
+      // tool names back their client-side form; usage is reported outside tool
+      // names, so the reader sees the same figures in the rewritten chunks.
       const usageReader = createStreamUsageReader();
-      for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+      const clientStream: AsyncIterable<Uint8Array> = isOpencodeRoute
+        ? stripToolPrefixesFromStream(response.body as ReadableStream<Uint8Array>)
+        : (response.body as AsyncIterable<Uint8Array>);
+      for await (const chunk of clientStream) {
         res.write(chunk);
         usageReader.push(chunk);
       }
@@ -465,6 +513,9 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
       });
     } else {
       const responseData = (await response.json()) as AnthropicResponse;
+      if (isOpencodeRoute) {
+        stripToolPrefixes(responseData);
+      }
       logger.logRequest(requestId, timestamp, originalRequest, hadSystemPrompt, {
         status: response.status,
         data: responseData,
@@ -487,11 +538,20 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
     );
 
     // If headers were already sent (e.g., streaming response in progress),
-    // we cannot send an error response - just log and return
+    // we cannot send an error response, so the response is ended where it
+    // stands. Left open, it would keep the client waiting for the rest of a
+    // stream that is not coming.
     if (res.headersSent) {
       logger.error(`[${requestId}] Error occurred after headers sent:`, error);
+      res.end();
       return;
     }
+
+    // A streaming response that failed before its first write has already
+    // set the text/event-stream content type, and res.json keeps a content
+    // type that is already set. Removing it lets the JSON error below go out
+    // as application/json.
+    res.removeHeader('Content-Type');
 
     // Handle specific error cases
     if (error instanceof Error) {
@@ -512,6 +572,9 @@ const handleMessagesRequest = async (req: Request, res: Response) => {
     });
   }
 };
+
+const handleMessagesRequest = createMessagesHandler('default');
+const handleOpencodeMessagesRequest = createMessagesHandler('opencode');
 
 // Shared handler for /v1/messages/count_tokens. Forwards the body untouched
 // and returns Anthropic's status and JSON body unchanged. Unlike /v1/messages
@@ -701,6 +764,10 @@ if (endpointConfig.anthropicEnabled) {
 
   // Route alias to handle Stagehand v3 SDK bug that doubles the /v1 prefix
   app.post('/v1/v1/messages', handleMessagesRequest);
+
+  // OpenCode compatibility route. It sits after requireRouterApiKey and
+  // express.json like the default route, so it shares that route's authentication.
+  app.post('/opencode/v1/messages', handleOpencodeMessagesRequest);
 }
 
 if (endpointConfig.openaiEnabled) {
@@ -710,6 +777,13 @@ if (endpointConfig.openaiEnabled) {
 
 // Startup sequence
 async function startRouter() {
+  // The terminal is taken over when the router starts rather than when the module loads, so that
+  // importing the module, as the tests do, does not hold the process open through stdin.
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+
   logger.startup('');
   logger.startup('███╗   ███╗ █████╗ ██╗  ██╗    ██████╗ ██╗      █████╗ ███╗   ██╗');
   logger.startup('████╗ ████║██╔══██╗╚██╗██╔╝    ██╔══██╗██║     ██╔══██╗████╗  ██║');
@@ -738,7 +812,7 @@ async function startRouter() {
       logger.startup('');
 
       try {
-        const { code, verifier, state } = await startOAuthFlow(askQuestion);
+        const { code, verifier, state } = await startOAuthFlow((prompt) => askQuestion(rl, prompt));
         logger.startup('✅ Authorization received');
         logger.startup('🔄 Exchanging for tokens...\n');
 
@@ -824,8 +898,12 @@ async function startRouter() {
   });
 }
 
-// Start the router
-startRouter().catch((error) => {
-  logger.error('Failed to start router:', error);
-  process.exit(1);
-});
+// Start the router only when this file is the entry point of the process. Importing the module
+// builds the Express app and nothing else, so a test can send requests to the app without the
+// router reading a token file, taking over the terminal or listening on a port.
+if (isEntryPoint(process.argv[1], __filename)) {
+  startRouter().catch((error) => {
+    logger.error('Failed to start router:', error);
+    process.exit(1);
+  });
+}

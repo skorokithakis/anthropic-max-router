@@ -16,6 +16,7 @@ WORKDIR /app
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
+COPY THIRD-PARTY-NOTICES.md ./THIRD-PARTY-NOTICES.md
 
 # The router reads and writes .oauth-tokens.json and .router-mappings.json
 # relative to the working directory, so keep it on the persistent volume.

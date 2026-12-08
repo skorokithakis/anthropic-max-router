@@ -449,6 +449,9 @@ curl -X POST http://localhost:3000/v1/messages \
   -d '{"model":"claude-sonnet-5-5","max_tokens":100,"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
+#### **`POST /opencode/v1/messages`** - Anthropic Messages API for OpenCode
+Same as `/v1/messages`, plus rewrites that make a request from OpenCode look like Claude Code traffic to Anthropic. Use it only for OpenCode. See [OpenCode](#opencode).
+
 #### **`POST /v1/chat/completions`** - OpenAI Chat Completions API
 OpenAI-compatible format with automatic translation to Anthropic. Use with OpenAI SDK, LangChain, LiteLLM, etc.
 
@@ -741,6 +744,8 @@ Configure any AI tool that supports custom base URLs to point to:
 http://localhost:3000
 ```
 
+The official Anthropic SDK adds `/v1/messages` to this base URL itself. Some clients add only `/messages`, for example OpenCode. For those clients include the path in the base URL: `http://localhost:3000/v1`, or the router answers `404`.
+
 > **🔑 Important Note About API Keys**
 >
 > The router handles OAuth authentication, so **the API key doesn't matter**. If your tool requires an API key, use any string it accepts - many tools don't even validate the format. Common values: `"not-used"`, `"dummy"`, `"sk-ant-1234"`, etc.
@@ -783,11 +788,41 @@ The router:
 - Prepends it if missing
 - Leaves your request unchanged if already there
 
+### OpenCode
+
+OpenCode sends its own system prompt and tool names. Anthropic then treats the request as coming from a third-party app and answers `You're out of extra usage. Add more at claude.ai/admin-settings/usage and keep going.` This can happen while the plan still has usage left.
+
+The `/opencode/v1/messages` route adds rewrites that make the request look like Claude Code traffic. To use it, set the base URL of the `anthropic` provider to the router with the path `/opencode/v1`. Change only the value, in the same place where the base URL is set today. The key name differs between OpenCode versions. Current OpenCode:
+
+```jsonc
+{
+  "providers": {
+    "anthropic": {
+      "settings": {
+        "baseURL": "http://localhost:3000/opencode/v1"
+      }
+    }
+  }
+}
+```
+
+The route:
+- puts a billing header and the line `You are a Claude agent, built on Anthropic's Claude Agent SDK.` in front of the system prompt
+- removes the paragraphs that identify OpenCode
+- renames tools to the form Claude Code uses (`bash` becomes `mcp_Bash`) and changes the names back in the response
+
+Do not use the [opencode-anthropic-auth](https://github.com/ex-machina-co/opencode-anthropic-auth) plugin in OpenCode at the same time. Both do the same rewrites. Applied twice, the tool names change so that OpenCode cannot match them.
+
+The rewrites copy details of how Claude Code talks to Anthropic, and Anthropic can change them without notice. They live in `src/router/opencode-compat.ts`, with a comment on each constant.
+- If requests fail with `claude_code_version_too_old`, raise `CLAUDE_CODE_VERSION` to the latest Claude Code release and update the expected values in `tests/opencode-compat.test.ts` and `tests/opencode-route.test.ts`.
+- If requests fail with the extra usage message again, compare the module with the plugin it was ported from.
+
 ### Router Source Files
 ```
 src/router/
 ├── server.ts        # Express server with CLI argument parsing and endpoints
 ├── middleware.ts    # System prompt injection logic
+├── opencode-compat.ts  # OpenCode compatibility rewrites for POST /opencode/v1/messages
 ├── translator.ts    # OpenAI ↔ Anthropic format translation
 ├── model-mapper.ts  # Model name mapping (gpt-4 → claude-sonnet-5-5)
 └── logger.ts        # Verbosity-aware logging with endpoint distinction
@@ -806,6 +841,9 @@ src/router/
 
 **A request returns `401` while `CLAUDE_CODE_OAUTH_TOKEN` is set**
 → Check where the `401` comes from. One from Anthropic (`authentication_error` in the upstream response) means the request used the router's own credential and the token has expired (it lasts about one year) or was revoked. The router cannot refresh it and does not warn before it expires. Run `claude setup-token` again, set the new value, and restart the router. In Docker, export the new value in the shell where you run `docker compose up -d`. A `401` with `Invalid or missing API key.` comes from the router itself instead: it is the `ROUTER_API_KEY` check in authenticated proxy mode, so the client is not sending the right key, and `CLAUDE_CODE_OAUTH_TOKEN` plays no part.
+
+**`You're out of extra usage. Add more at claude.ai/admin-settings/usage and keep going.`**
+→ This message comes from Anthropic, not from the router. Anthropic treated the request as coming from a third-party app and tried to bill it to usage credits, and the account has none. The message alone does not say whether the plan limit is used up. For OpenCode, use the `/opencode/v1` base URL (see [OpenCode](#opencode)). Otherwise turn on usage credits with a monthly cap at claude.ai → Settings → Usage, or use a Console API key with the tool instead of the router.
 
 **Want to see what's happening?**
 → Use `npm run router -- --verbose`
@@ -867,6 +905,7 @@ anthropic-max-router/
 │   └── router/
 │       ├── server.ts             # Router with endpoints and CLI parsing
 │       ├── middleware.ts         # System prompt injection
+│       ├── opencode-compat.ts      # OpenCode compatibility rewrites for POST /opencode/v1/messages
 │       ├── translator.ts         # OpenAI ↔ Anthropic format translation
 │       ├── model-mapper.ts       # Model name mapping logic
 │       └── logger.ts             # Verbosity-aware logging
