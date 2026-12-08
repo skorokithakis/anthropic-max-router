@@ -17,16 +17,18 @@ import crypto from 'crypto';
 import { AnthropicRequest, AnthropicResponse, Message, SystemMessage } from '../types.js';
 
 /**
- * The Claude Code version reported to Anthropic in the user-agent header and in the billing
- * header. Copied from ex-machina-co/opencode-anthropic-auth at commit 93cdd23; it copies Claude
- * Code's wire format and may break when Anthropic changes its classification.
+ * The Claude Code version reported to Anthropic until the first lookup of the latest release from
+ * the npm registry succeeds, and for the whole lifetime of a router that can never reach the
+ * registry. After a successful lookup, a failed one keeps the version of the last successful
+ * lookup, not this one. Unlike the other values in this file it was not copied from the plugin:
+ * the plugin's line stopped at 2.1.284, which is older than the minimum that newer models need.
  *
  * Anthropic gates newer models on this value: a request for a model newer than the reported
  * version supports is rejected with `claude_code_version_too_old`, and no other rewrite can
- * compensate for that. Keep it at or above the latest published release of the `claude-code`
- * package. Raise it in this one place; both headers read it from here.
+ * compensate for that. Keep it at or above the latest published release of the
+ * `@anthropic-ai/claude-code` package.
  */
-export const CLAUDE_CODE_VERSION = '2.1.284';
+export const CLAUDE_CODE_VERSION = '2.1.337';
 
 /**
  * The entrypoint reported in the billing header. Copied from
@@ -36,12 +38,18 @@ export const CLAUDE_CODE_VERSION = '2.1.284';
 export const CLAUDE_CODE_ENTRYPOINT = 'sdk-cli';
 
 /**
- * The user-agent header sent upstream, in the format `claude-cli/<version> (external, cli)`.
- * Built from CLAUDE_CODE_VERSION so that the version cannot disagree with the billing header.
- * Copied from ex-machina-co/opencode-anthropic-auth at commit 93cdd23; it copies Claude Code's
- * wire format and may break when Anthropic changes its classification.
+ * Returns the user-agent header sent upstream for a reported Claude Code version, in the format
+ * `claude-cli/<version> (external, cli)`. The format was copied from
+ * ex-machina-co/opencode-anthropic-auth at commit 93cdd23; it copies Claude Code's wire format
+ * and may break when Anthropic changes its classification.
+ *
+ * The version is a parameter rather than a constant so that the caller passes the same value here
+ * and to rewriteOpenCodeRequest: the two headers of one request cannot then name different
+ * versions.
  */
-export const OPENCODE_USER_AGENT = `claude-cli/${CLAUDE_CODE_VERSION} (external, cli)`;
+export function opencodeUserAgent(version: string): string {
+  return `claude-cli/${version} (external, cli)`;
+}
 
 /**
  * The betas the upstream requires of an OAuth request on this route, without
@@ -167,13 +175,13 @@ export function billingContentHash(text: string): string {
  * Returns the three-character suffix of the reported version, derived from a few characters of the
  * first user message so that the version looks specific to the conversation.
  */
-export function versionSuffix(text: string): string {
+export function versionSuffix(text: string, version: string): string {
   const sampled = BILLING_HEADER_SAMPLED_POSITIONS.map((position) => text[position] ?? '0').join(
     ''
   );
   const digest = crypto
     .createHash('sha256')
-    .update(`${BILLING_HEADER_SALT}${sampled}${CLAUDE_CODE_VERSION}`)
+    .update(`${BILLING_HEADER_SALT}${sampled}${version}`)
     .digest('hex');
   return digest.slice(0, 3);
 }
@@ -181,11 +189,11 @@ export function versionSuffix(text: string): string {
 /**
  * Returns the text of the billing header system block for a request.
  */
-export function billingHeader(messages: Message[]): string {
+export function billingHeader(messages: Message[], version: string): string {
   const text = firstUserMessageText(messages);
   return (
     'x-anthropic-billing-header: ' +
-    `cc_version=${CLAUDE_CODE_VERSION}.${versionSuffix(text)}; ` +
+    `cc_version=${version}.${versionSuffix(text, version)}; ` +
     `cc_entrypoint=${CLAUDE_CODE_ENTRYPOINT}; ` +
     `cch=${billingContentHash(text)};`
   );
@@ -219,7 +227,8 @@ export function sanitizeSystemText(text: string): string {
  */
 export function buildSystemBlocks(
   system: SystemMessage[] | string | undefined,
-  messages: Message[]
+  messages: Message[],
+  version: string
 ): SystemMessage[] {
   const identityBlock: SystemMessage = { type: 'text', text: CLAUDE_AGENT_IDENTITY };
   const sanitizedClientBlocks: SystemMessage[] =
@@ -233,7 +242,7 @@ export function buildSystemBlocks(
   if (!messages.some((message) => message.role === 'user')) {
     return [identityBlock, ...clientBlocks];
   }
-  const billingBlock: SystemMessage = { type: 'text', text: billingHeader(messages) };
+  const billingBlock: SystemMessage = { type: 'text', text: billingHeader(messages, version) };
   return [billingBlock, identityBlock, ...clientBlocks];
 }
 
@@ -257,7 +266,10 @@ function unprefixToolName(name: string): string {
  * Returns the request with the system blocks replaced and every tool name prefixed, in the tool
  * definitions and in the tool_use blocks of the message history.
  */
-export function rewriteOpenCodeRequest(request: AnthropicRequest): AnthropicRequest {
+export function rewriteOpenCodeRequest(
+  request: AnthropicRequest,
+  version: string
+): AnthropicRequest {
   const prefixToolUseBlocks = (message: Message): Message => {
     if (typeof message.content === 'string') {
       return message;
@@ -272,7 +284,7 @@ export function rewriteOpenCodeRequest(request: AnthropicRequest): AnthropicRequ
 
   return {
     ...request,
-    system: buildSystemBlocks(request.system, request.messages),
+    system: buildSystemBlocks(request.system, request.messages, version),
     tools: request.tools?.map((tool) => ({ ...tool, name: prefixToolName(tool.name) })),
     messages: request.messages.map(prefixToolUseBlocks),
   };

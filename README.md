@@ -816,11 +816,12 @@ The route:
 - puts a billing header and the line `You are a Claude agent, built on Anthropic's Claude Agent SDK.` in front of the system prompt
 - removes the paragraphs that identify OpenCode
 - renames tools to the form Claude Code uses (`bash` becomes `mcp_Bash`) and changes the names back in the response
+- reports the latest published Claude Code release as the version of the client, in the `user-agent` header and in the billing header
 
 Do not use the [opencode-anthropic-auth](https://github.com/ex-machina-co/opencode-anthropic-auth) plugin in OpenCode at the same time. Both do the same rewrites. Applied twice, the tool names change so that OpenCode cannot match them.
 
 The rewrites copy details of how Claude Code talks to Anthropic, and Anthropic can change them without notice. They live in `src/router/opencode-compat.ts`, with a comment on each constant.
-- If requests fail with `claude_code_version_too_old`, raise `CLAUDE_CODE_VERSION` to the latest Claude Code release and update the expected values in `tests/opencode-compat.test.ts` and `tests/opencode-route.test.ts`.
+- If requests fail with `claude_code_version_too_old`, the router reports a Claude Code version older than the model needs. When the router starts, it reads the latest published Claude Code release from the npm registry (`registry.npmjs.org`) and reports that version in the `user-agent` header and in the billing header. It reads it again every 24 hours. A failed lookup is an error in the router log, and the router then keeps the version it reported before. Check that the router can reach `registry.npmjs.org` and start it again. Until the first successful lookup the router reports `CLAUDE_CODE_VERSION` in `src/router/opencode-compat.ts`. Keep that value at or above the latest Claude Code release, and update the expected values in `tests/opencode-compat.test.ts` and `tests/opencode-route.test.ts` when you raise it.
 - If requests fail with the extra usage message again, compare the module with the plugin it was ported from.
 
 ### Router Source Files

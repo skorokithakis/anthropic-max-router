@@ -189,7 +189,7 @@ describe('POST /opencode/v1/messages', () => {
       'anthropic-version': '2023-06-01',
       authorization: 'Bearer test-router-oauth-token',
       'content-type': 'application/json',
-      'user-agent': 'claude-cli/2.1.284 (external, cli)',
+      'user-agent': 'claude-cli/2.1.337 (external, cli)',
     });
     assert.deepEqual(JSON.parse(upstream.bodyText), {
       model: 'claude-sonnet-4-5',
@@ -197,7 +197,7 @@ describe('POST /opencode/v1/messages', () => {
       system: [
         {
           type: 'text',
-          text: 'x-anthropic-billing-header: cc_version=2.1.284.b93; cc_entrypoint=sdk-cli; cch=2cf24;',
+          text: 'x-anthropic-billing-header: cc_version=2.1.337.946; cc_entrypoint=sdk-cli; cch=2cf24;',
         },
         { type: 'text', text: "You are a Claude agent, built on Anthropic's Claude Agent SDK." },
         { type: 'text', text: 'This paragraph survives.', cache_control: { type: 'ephemeral' } },

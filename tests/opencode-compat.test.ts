@@ -70,7 +70,10 @@ const IDENTITY = "You are a Claude agent, built on Anthropic's Claude Agent SDK.
 // The expected values were computed with sha256sum, independently of the code under test.
 // sha256("hello") starts with 2cf24. The characters of "hello" at positions 4, 7 and 20 are "o",
 // "0" and "0", because a position past the end of the text contributes "0", and sha256 of the
-// salt, "o00" and the version 2.1.284 starts with b93. The suffix changes when the version does.
+// salt, "o00" and the version 2.1.337 starts with 946. The characters of "The quick brown fox"
+// at those positions are "q", "c" and "0", and sha256 of the salt, "qc0" and the same version
+// starts with b4c. The suffix changes when the version does: the same inputs with the version
+// 2.1.284 give b93 and 94f.
 describe('billing header', () => {
   it('uses the first five hex characters of the SHA-256 of the first user message text', () => {
     assert.equal(billingContentHash('hello'), '2cf24');
@@ -78,14 +81,16 @@ describe('billing header', () => {
   });
 
   it('derives the version suffix from the salt, three sampled characters and the version', () => {
-    assert.equal(versionSuffix('hello'), 'b93');
-    assert.equal(versionSuffix('The quick brown fox'), '94f');
+    assert.equal(versionSuffix('hello', '2.1.337'), '946');
+    assert.equal(versionSuffix('The quick brown fox', '2.1.337'), 'b4c');
+    assert.equal(versionSuffix('hello', '2.1.284'), 'b93');
+    assert.equal(versionSuffix('The quick brown fox', '2.1.284'), '94f');
   });
 
   it('formats the header as the first system block', () => {
     assert.equal(
-      billingHeader(OPENCODE_REQUEST.messages),
-      'x-anthropic-billing-header: cc_version=2.1.284.b93; cc_entrypoint=sdk-cli; cch=2cf24;'
+      billingHeader(OPENCODE_REQUEST.messages, '2.1.337'),
+      'x-anthropic-billing-header: cc_version=2.1.337.946; cc_entrypoint=sdk-cli; cch=2cf24;'
     );
   });
 });
@@ -122,11 +127,11 @@ describe('system prompt', () => {
   });
 
   it('sends the billing header, then the identity line, then the sanitized client blocks', () => {
-    const rewritten = rewriteOpenCodeRequest(OPENCODE_REQUEST);
+    const rewritten = rewriteOpenCodeRequest(OPENCODE_REQUEST, '2.1.337');
     assert.deepEqual(rewritten.system, [
       {
         type: 'text',
-        text: 'x-anthropic-billing-header: cc_version=2.1.284.b93; cc_entrypoint=sdk-cli; cch=2cf24;',
+        text: 'x-anthropic-billing-header: cc_version=2.1.337.946; cc_entrypoint=sdk-cli; cch=2cf24;',
       },
       { type: 'text', text: IDENTITY },
       { type: 'text', text: 'This paragraph survives.', cache_control: { type: 'ephemeral' } },
@@ -138,10 +143,13 @@ describe('system prompt', () => {
   });
 
   it('omits the billing header and keeps the identity line when there is no user message', () => {
-    const rewritten = rewriteOpenCodeRequest({
-      ...OPENCODE_REQUEST,
-      messages: [{ role: 'assistant', content: 'Hello' }],
-    });
+    const rewritten = rewriteOpenCodeRequest(
+      {
+        ...OPENCODE_REQUEST,
+        messages: [{ role: 'assistant', content: 'Hello' }],
+      },
+      '2.1.337'
+    );
     assert.deepEqual(rewritten.system, [
       { type: 'text', text: IDENTITY },
       { type: 'text', text: 'This paragraph survives.', cache_control: { type: 'ephemeral' } },
@@ -164,11 +172,11 @@ describe('system prompt', () => {
         { type: 'text', text: 'Docs live at opencode.ai/docs.' },
         { type: 'text', text: 'This paragraph survives.' },
       ],
-    });
+    }, '2.1.337');
     assert.deepEqual(rewritten.system, [
       {
         type: 'text',
-        text: 'x-anthropic-billing-header: cc_version=2.1.284.b93; cc_entrypoint=sdk-cli; cch=2cf24;',
+        text: 'x-anthropic-billing-header: cc_version=2.1.337.946; cc_entrypoint=sdk-cli; cch=2cf24;',
       },
       { type: 'text', text: IDENTITY },
       { type: 'text', text: 'This paragraph survives.' },
@@ -176,11 +184,11 @@ describe('system prompt', () => {
   });
 
   it('sends only the billing header and the identity line when the request has no system field', () => {
-    const rewritten = rewriteOpenCodeRequest({ ...OPENCODE_REQUEST, system: undefined });
+    const rewritten = rewriteOpenCodeRequest({ ...OPENCODE_REQUEST, system: undefined }, '2.1.337');
     assert.deepEqual(rewritten.system, [
       {
         type: 'text',
-        text: 'x-anthropic-billing-header: cc_version=2.1.284.b93; cc_entrypoint=sdk-cli; cch=2cf24;',
+        text: 'x-anthropic-billing-header: cc_version=2.1.337.946; cc_entrypoint=sdk-cli; cch=2cf24;',
       },
       { type: 'text', text: IDENTITY },
     ]);
@@ -189,7 +197,7 @@ describe('system prompt', () => {
 
 describe('tool names', () => {
   it('prefixes tool definitions and tool_use blocks', () => {
-    const rewritten = rewriteOpenCodeRequest(OPENCODE_REQUEST);
+    const rewritten = rewriteOpenCodeRequest(OPENCODE_REQUEST, '2.1.337');
     assert.equal(rewritten.tools?.[0].name, 'mcp_Bash');
     const toolUse = rewritten.messages[1].content as Array<Record<string, unknown>>;
     assert.equal(toolUse[0].name, 'mcp_Bash');
@@ -467,7 +475,7 @@ describe('tool names', () => {
     const rewritten = rewriteOpenCodeRequest({
       ...OPENCODE_REQUEST,
       tools: [{ name: 'Bash', description: '', input_schema: { type: 'object', properties: {} } }],
-    });
+    }, '2.1.337');
     assert.equal(rewritten.tools?.[0].name, 'mcp_Bash');
     const response = {
       content: [{ type: 'tool_use', name: rewritten.tools[0].name }],

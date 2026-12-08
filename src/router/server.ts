@@ -20,6 +20,7 @@ import { ADMIN_FORM_TOKEN_FIELD, renderAdminPage } from './admin-page.js';
 import { ensureRequiredSystemPrompt, mergeBetaHeader, stripUnknownFields } from './middleware.js';
 import { AnthropicRequest, AnthropicResponse, OpenAIChatCompletionRequest } from '../types.js';
 import { logger } from './logger.js';
+import { refreshClaudeCodeVersion, reportedClaudeCodeVersion } from './claude-code-version.js';
 import {
   translateOpenAIToAnthropic,
   translateAnthropicToOpenAI,
@@ -41,7 +42,7 @@ import {
 import {
   OPENCODE_REQUIRED_BETAS,
   OPENCODE_UPSTREAM_QUERY,
-  OPENCODE_USER_AGENT,
+  opencodeUserAgent,
   rewriteOpenCodeRequest,
   stripToolPrefixes,
   stripToolPrefixesFromStream,
@@ -594,6 +595,9 @@ const createMessagesHandler = (route: MessagesRoute) => async (req: Request, res
   const requestId = Math.random().toString(36).substring(7);
   const timestamp = new Date().toISOString();
   const isOpencodeRoute = route === 'opencode';
+  // Read once per request, so that the user-agent header and the billing header of one request
+  // name the same version even when a lookup changes the reported version in between.
+  const claudeCodeVersion = reportedClaudeCodeVersion();
 
   try {
     // Get the request body and strip unknown fields (e.g., context_management from Agent SDK)
@@ -606,7 +610,7 @@ const createMessagesHandler = (route: MessagesRoute) => async (req: Request, res
     // it would see the billing header where it expects the Claude Code identity line and prepend
     // that line in front of it.
     const modifiedRequest = isOpencodeRoute
-      ? rewriteOpenCodeRequest(originalRequest)
+      ? rewriteOpenCodeRequest(originalRequest, claudeCodeVersion)
       : ensureRequiredSystemPrompt(originalRequest);
 
     const accessToken = await selectAccessToken(req, requestId);
@@ -625,7 +629,7 @@ const createMessagesHandler = (route: MessagesRoute) => async (req: Request, res
             isOpencodeRoute ? OPENCODE_REQUIRED_BETAS : ANTHROPIC_BETA,
             req.headers['anthropic-beta']
           ),
-          ...(isOpencodeRoute ? { 'user-agent': OPENCODE_USER_AGENT } : {}),
+          ...(isOpencodeRoute ? { 'user-agent': opencodeUserAgent(claudeCodeVersion) } : {}),
         },
         body: JSON.stringify(modifiedRequest),
       }
@@ -1007,6 +1011,21 @@ async function startRouter() {
   rl.close();
 
   logger.startup('');
+
+  // The first lookup runs before the router listens, so that no request reports an older version
+  // than necessary while the registry is reachable. A router that runs for weeks would otherwise
+  // report the version of its start day, and each new minimum would need a restart. The refresh
+  // logs its own failures and never rejects, so the router starts without the registry.
+  await refreshClaudeCodeVersion();
+  const versionRefreshInterval = setInterval(
+    () => {
+      void refreshClaudeCodeVersion();
+    },
+    24 * 60 * 60 * 1000
+  );
+  // The timer must not keep the process alive on its own: a router that is stopped closes its
+  // server, and without this the process would wait for the next lookup forever.
+  versionRefreshInterval.unref();
 
   // Start the server
   app.listen(PORT, () => {
